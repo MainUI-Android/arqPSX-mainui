@@ -18,6 +18,8 @@
 #include "glr.h"
 #include "texrep.h"
 #include "archive.h"
+#include "files.h"
+#include "inplace.h"
 
 static retro_environment_t environ_cb;
 static retro_video_refresh_t video_cb;
@@ -118,8 +120,8 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	info->geometry.max_width = 768 * scale;
 	info->geometry.max_height = 576 * scale;
 	info->geometry.aspect_ratio = 4.0f / 3.0f;
-	// Mednafen's rates: 53693182 / (3412.5 * 262.5) NTSC, 53203425 / (3405 * 312.5) PAL
-	info->timing.fps = pal ? 53203425.0 / (3405.0 * 312.5) : 53693182.0 / (3412.5 * 262.5);
+	// A progressive field's rate, as most games run: 263 lines NTSC, 314 PAL
+	info->timing.fps = pal ? 53203425.0 / (3405.0 * 314) : 53693182.0 / (3412.5 * 263);
 	info->timing.sample_rate = 44100;
 }
 
@@ -475,6 +477,7 @@ void retro_set_environment(retro_environment_t cb) {
 	log_cb = cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logging) ? logging.log : logf_;
 	bool noGame = false;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
+	if (arqVfsSetup(cb)) arqSetFopen(arqVfsOpen);
 #ifdef ARQ_PSX_ARCHIVES
 	// RetroArch 1.22.2 extracts archives despite block_extract unless asked for their path
 	static const struct retro_system_content_info_override archives[] = { { "zip|7z", true, false }, { NULL, false, false } };
@@ -1238,7 +1241,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
 	if (archiveIs(game->path) && !openArchive(game->path)) return false;
 	if (hasExtension(game->path, ".exe")) {
-		FILE* f = fopen(game->path, "rb");
+		FILE* f = arqFopen(game->path, "rb");
 		if (!f) return false;
 		fseek(f, 0, SEEK_END);
 		psx->exeSize = ftell(f);
@@ -1344,7 +1347,7 @@ unsigned retro_get_region(void) {
 // Start goes to the game as a short press when let go before START_LONG frames without the switch, or
 // as held after them; the D-pad (or L3) doesn't while Start or Select is held.
 enum { START_LONG = 20, START_PULSE = 2 };
-static bool startCombo, selectHeld, startUsed, hotkeyL3;
+static bool startCombo, selectHeld, startUsed, hotkeyL3, hotkeyDown;
 static int startFrames, startPulse, swapLocal = -1;
 
 static bool controlSwap(void) {
@@ -1372,14 +1375,13 @@ static void controlHotkeys(void) {
 	if (hotkeyL3) trigger = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3) != 0;
 	for (unsigned id = RETRO_DEVICE_ID_JOYPAD_UP; !hotkeyL3 && id <= RETRO_DEVICE_ID_JOYPAD_RIGHT; id++) trigger |= input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, id) != 0;
 	bool down = (start || selectHeld) && trigger;
-	static bool held;
-	if (down && !held) {
+	if (down && !hotkeyDown) {
 		bool now = !controlSwap();
 		struct retro_variable set = { "arq_psx_control_swap", now ? "D-Pad / Left Stick" : "Off" };
 		swapLocal = environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &set) ? -1 : now;
 		showMessage(now ? "Control Swap: D-Pad / Left Stick" : "Control Swap: Off", 120);
 	}
-	held = down;
+	hotkeyDown = down;
 	startUsed |= down && start;
 }
 
@@ -1772,8 +1774,14 @@ void retro_reset(void) {
 	psx->fastBoot = psx->disc && isOn("arq_psx_fast_boot");
 }
 
+// After the console's state, the hotkey's: what player 1's Start does next depends on it
+struct HotkeyState {
+	int32_t startFrames, startPulse;
+	uint8_t startUsed, down, pad[2];
+};
+
 size_t retro_serialize_size(void) {
-	return psx ? psxStateSize(psx) : 0;
+	return psx ? psxStateSize(psx) + sizeof(struct HotkeyState) : 0;
 }
 
 static void noteNetplay(void) {
@@ -1786,12 +1794,26 @@ static void noteNetplay(void) {
 
 bool retro_serialize(void* data, size_t size) {
 	noteNetplay();
-	return psx && psxSaveState(psx, data, size);
+	if (!psx || size < retro_serialize_size()) return false;
+	size_t at = psxStateSize(psx);
+	struct HotkeyState h = { startFrames, startPulse, startUsed, hotkeyDown, { 0, 0 } };
+	memcpy((uint8_t*) data + at, &h, sizeof h);
+	return psxSaveState(psx, data, at);
 }
 
 bool retro_unserialize(const void* data, size_t size) {
 	noteNetplay();
-	if (!psx || !psxLoadState(psx, data, size)) return false;
+	if (!psx) return false;
+	// (an older state, without the hotkey's, loads with Start let go)
+	size_t at = psxStateSize(psx);
+	struct HotkeyState h = { 0, 0, 0, 0, { 0, 0 } };
+	if (size == at + sizeof h) memcpy(&h, (const uint8_t*) data + at, sizeof h);
+	else if (size != at) return false;
+	if (!psxLoadState(psx, data, at)) return false;
+	startFrames = h.startFrames;
+	startPulse = h.startPulse;
+	startUsed = h.startUsed;
+	hotkeyDown = h.down;
 	for (int n = 0; n < 2; n++) {
 		if (cardPath[n][0]) cardWait[n] = 60;
 	}

@@ -232,7 +232,14 @@ enum { STATE_VERSION = 1 };
 static void cpuState(struct Psx* p, struct SaveState* s) {
 	struct Cpu* c = &p->cpu;
 	if (!s->load || !s->data) {
+		// (the line counts are the recompiler's own and saved as zeros, so a state is the same
+		// whether or not it was loaded before)
+		size_t at = s->pos;
 		STATE(s, *c);
+		if (s->data) {
+			memset(s->data + at + offsetof(struct Cpu, icacheGen), 0, sizeof c->icacheGen);
+			memset(s->data + at + offsetof(struct Cpu, icacheChanges), 0, sizeof c->icacheChanges);
+		}
 		return;
 	}
 	const uint8_t* icache = s->data + s->pos + offsetof(struct Cpu, icache);
