@@ -832,7 +832,10 @@ static void commandPolygon(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 	bool texMult = textured && !(cc & 1);
 	int texMode = g->texMode < 2 ? g->texMode : 2;
 	bool maskEval = g->maskEval;
+	// (cleared: a quad's are saved in states, so what isn't set (PGXP's positions without it, the
+	// padding) is 0, not what the stack held)
 	struct GpuVertex v[3];
+	memset(v, 0, sizeof v);
 	unsigned sv = 0;
 	uint32_t cb0 = cb[0], clut = 0;
 	g->drawTime -= quad && g->inCommand == CMD_QUAD ? 28 + 18 : 64 + 18;
@@ -2674,6 +2677,13 @@ static void* drawThread(void* arg) {
 	return NULL;
 }
 
+// A GPU that only takes drawing's time (the drawing thread's partner) keeps the CLUT's and texture
+// cache's tags alone (updateClut and texel without draw): it gets their contents from the one that draws.
+static void takeCaches(struct Gpu* to, const struct Gpu* from) {
+	memcpy(to->clut, from->clut, sizeof to->clut);
+	for (int i = 0; i < 256; i++) memcpy(to->texCache[i].data, from->texCache[i].data, sizeof to->texCache[i].data);
+}
+
 void gpuFree(struct Psx* p) {
 	struct GpuThread* t = p->gpuThread;
 	if (!t) return;
@@ -2685,6 +2695,7 @@ void gpuFree(struct Psx* p) {
 	for (int i = 0; i < t->made; i++) pthread_join(t->drawer[i].thread, NULL);
 	for (int i = 0; i < t->made - 1; i++) free(t->others[i]);
 	memcpy(p->gpu.vramStore, t->g.vram, sizeof p->gpu.vramStore);
+	takeCaches(&p->gpu, &t->g);
 	pthread_mutex_destroy(&t->lock);
 	pthread_cond_destroy(&t->work);
 	pthread_cond_destroy(&t->done);
@@ -3587,6 +3598,8 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 	}
 	// VRAM is only read back when saving, not when just working out the size
 	stateBytes(s, s->load || !s->data ? g->vramStore : (uint16_t*) gpuVram(p), sizeof g->vramStore);
+	// (and the palette and texels the drawing thread has: a state loaded hands them back to it)
+	if (t && s->data && !s->load) takeCaches(g, &t->g);
 	bool drawPixels = g->drawPixels, roughTime = g->roughTime;
 	int8_t drawParity = g->drawParity;
 	struct Glr* glr = g->glr;

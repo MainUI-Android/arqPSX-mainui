@@ -2162,7 +2162,7 @@ static void spuDue(int32_t n)
 {
  struct SpuThread* t = spuThread;
  spuQueued += (uint64_t)n;
- while((int64_t)(spuQueued - atomic_load(&spuMade)) > IRQ_LAG)
+ while((int64_t)(spuQueued - atomic_load(&spuMade)) >= IRQ_LAG)
  {
   spuWake(t);
   sched_yield();

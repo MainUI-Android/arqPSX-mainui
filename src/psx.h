@@ -216,6 +216,10 @@ struct Psx {
 	uint8_t pollNext[2];
 	uint32_t ioReads;  // device register reads (the Fast mode's waiting loops see one go by)
 	bool dmaWriting;  // RAM's being written by DMA (or a state, or a cheat), not the CPU
+	// The frontend runs frames again from states (run-ahead, rewind, netplay's rollbacks), so a run from a
+	// state must go the same each time: the Fast mode's loop records are kept by address, not by block, and
+	// forgotten at saves too; keepCached, which hangs on when blocks were compiled, is off
+	bool replayed;
 	uint32_t skipPc;  // the instruction the last skip was at, and the cycle it went to
 	int64_t skipAt;
 	// (RAM, the BIOS and the scratchpad each start a page: the recompiler maps them, see psxCreate)
@@ -353,6 +357,9 @@ void cpuJitDivide(struct Psx* p, uint32_t s, uint32_t t, int sign);
 bool jitCreate(struct Psx* p);
 void jitFree(struct Psx* p);
 void jitFlush(struct Psx* p);
+// What the Fast mode's loop skipping has seen and the lines keepCached left in the cache, forgotten (a
+// state loaded, or saved while frames are run again from states; see jit.c)
+void jitForgetLoops(struct Psx* p);
 // The recompiler after the RAM's size changed
 void jitRamSize(struct Psx* p);
 // A development console's 8 MB of RAM, or the 2 MB (restart)

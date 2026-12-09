@@ -19,6 +19,10 @@ void jitRamSize(struct Psx* p) {
 void jitFlush(struct Psx* p) {
 }
 
+void jitForgetLoops(struct Psx* p) {
+	(void) p;
+}
+
 bool jitRun(struct Psx* p, int64_t until) {
 	return false;
 }

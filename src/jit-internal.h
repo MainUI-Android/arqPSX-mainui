@@ -53,6 +53,7 @@ struct Block {
 	// The Fast mode's idle loop (idleLoop): its loads' base registers and offsets; off once one reads
 	// something that changes between events
 	bool idle;
+	bool idleCompiled;  // idle as the block was compiled (jitForgetLoops turns it back on)
 	uint8_t idleLoads;
 	uint32_t loopTicks;  // the Fast mode: times its branch went back (jitLoop looks every 64)
 	int64_t compiledAt;  // the cycle it was compiled at
@@ -97,11 +98,15 @@ struct Jit {
 	// The Fast mode's waiting loops (jitLoop): what a loop's branch back last saw, by block
 	struct LoopSeen {
 		struct Block* block;
-		uint32_t events, io, regs[36], stack[32];
+		uint32_t pc, events, io, regs[36], stack[32];
 		int64_t at;
 	} loops[16];
 	int64_t idleCycles;
 	uint32_t idleEvents;
+	// The blocks whose times round or idle loop the run can change (the AArch64 Fast mode's): those
+	// jitForgetLoops puts back, by index
+	int32_t* rounds;
+	int roundCount, roundSize;
 	// The Fast mode's map of the guest's memory (FASTMEM): its 4 GB at fast, RAM (and its mirrors)
 	// and the BIOS (read only) in KUSEG, KSEG0 and KSEG1, the scratchpad's page in KUSEG and KSEG0,
 	// nothing else; and before it fastCode, a byte for each 256 physical addresses, set where codePage

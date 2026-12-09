@@ -148,7 +148,10 @@ static bool idleAddress(uint32_t a) {
 // count no closer than 8 steps to 0 go by at once, the count with them.
 void jitLoop(struct Psx* p, struct Block* b) {
 	struct Jit* j = p->jit;
-	struct LoopSeen* s = &j->loops[(b - j->blocks) & 15];
+	// (by the block's address while frames are run again from states: its index hangs on the order
+	// blocks were compiled in, which differs between the runs)
+	bool replayed = p->replayed;
+	struct LoopSeen* s = &j->loops[(replayed ? b->pc >> 2 : (uint32_t) (b - j->blocks)) & 15];
 	uint32_t regs[36], stack[32];
 	memcpy(regs, p->cpu.r, 34 * 4);
 	regs[34] = p->cpu.ldReg;
@@ -158,7 +161,7 @@ void jitLoop(struct Psx* p, struct Block* b) {
 	if ((sp >> 29 == 0 || sp >> 29 == 4 || sp >> 29 == 5) && phys < 0x800000 && !(sp & 3)) frame = p->ram + (phys & p->ramMask);
 	if (frame && (phys & p->ramMask) + sizeof stack > p->ramMask + 1) frame = NULL;
 	if (frame) memcpy(stack, frame, sizeof stack);
-	bool same = frame && s->block == b && p->cycles - s->at < 1 << 16 && !memcmp(s->regs, regs, sizeof regs);
+	bool same = frame && (replayed ? s->pc == b->pc : s->block == b) && p->cycles - s->at < 1 << 16 && !memcmp(s->regs, regs, sizeof regs);
 	if (same && s->events == p->eventCount) {
 		int64_t to = p->nextEvent - 1, stretch = p->cycles - s->at;
 		if (s->io != p->ioReads && p->gpu.edgeAt < to) to = p->gpu.edgeAt;
@@ -186,6 +189,7 @@ void jitLoop(struct Psx* p, struct Block* b) {
 	// (waiting, it looks again 4 times round on, to see a stretch with no event)
 	if (same) b->loopTicks = 60;
 	s->block = b;
+	s->pc = b->pc;
 	s->events = p->eventCount;
 	s->io = p->ioReads;
 	s->at = p->cycles;
@@ -286,6 +290,15 @@ static void newChunk(struct Jit* j) {
 	j->used = j->chunkEnd;
 }
 
+// Whether a block ends with a branch that can go back to it or before (a loop the backend counts the
+// times round of)
+static bool goesBack(const struct Block* b) {
+	if (!b->delay || b->count < 2) return false;
+	uint32_t pc = b->pc + 4 * (uint32_t) (b->count - 2), instr = b->words[b->count - 2];
+	int op = instr >> 26;
+	return op != 0x00 && op != 0x02 && op != 0x03 && pc + 4 + ((uint32_t) (int32_t) (int16_t) instr << 2) <= pc;
+}
+
 static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, bool mayFlush) {
 	struct Cpu* c = &p->cpu;
 	j->hint = c->r;
@@ -306,6 +319,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	b->exitSite[0] = b->exitSite[1] = NULL;
 	b->inHead = -1;
 	b->idle = false;
+	b->loopTicks = 0;
 	b->compiledAt = p->cycles;
 	for (uint32_t a = pc; b->count < BLOCK_MAX - 1; a += 4) {
 		if (!(b->uncached ? romUncached(a) : fetchable(a)) || (a != pc && special(p, a))) break;
@@ -323,7 +337,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	}
 	if (!b->count) return NULL;
 	b->lines = ((pc + 4 * b->count - 4) >> 4) - (pc >> 4) + 1;
-	b->idle = IDLE_LOOPS && idleLoop(b);
+	b->idle = b->idleCompiled = IDLE_LOOPS && idleLoop(b);
 	for (int i = 0; i < b->lines; i++) {
 		// A line the cache doesn't hold as the block has it yet gets a generation that can't match
 		b->gen[i] = c->icacheGen[((pc >> 4) + i) & 255] - !lineHeld(c, b, i);
@@ -382,6 +396,14 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	}
 	// Checked only when the cache holds its first line as compiled
 	b->checked = c->icacheChanges - !lineHeld(c, b, 0);
+	if (b->idleCompiled || (b->fast && goesBack(b))) {
+		if (j->roundCount == j->roundSize) {
+			int size = j->roundSize ? 2 * j->roundSize : 1024;
+			int32_t* rounds = realloc(j->rounds, (size_t) size * sizeof *rounds);
+			if (rounds) j->rounds = rounds, j->roundSize = size;
+		}
+		if (j->roundCount < j->roundSize) j->rounds[j->roundCount++] = j->blockCount;
+	}
 	j->blockCount++;
 	return b;
 }
@@ -663,8 +685,28 @@ void jitFree(struct Psx* p) {
 	free(j->pages);
 	free(j->code);
 	free(j->blocks);
+	free(j->rounds);
 	free(j);
 	p->jit = NULL;
+}
+
+// Each block's times round start again from 0, an idle loop turned off is on again, and the loops last
+// seen going round are forgotten, as are where the last run stopped in a block (it starts from a block of
+// its own) and the lines keepCached left in the cache (the recompiled code runs again): what follows
+// depends only on the state.
+void jitForgetLoops(struct Psx* p) {
+	struct Jit* j = p->jit;
+	if (!j) return;
+	memset(j->loops, 0, sizeof j->loops);
+	j->idleBlock = NULL;
+	j->resumeBlock = NULL;
+	for (int i = 0; i < j->roundCount; i++) {
+		struct Block* b = &j->blocks[j->rounds[i]];
+		b->loopTicks = 0;
+		b->idle = b->idleCompiled;
+	}
+	memset(j->staleLine, 0, sizeof j->staleLine);
+	j->staleUntil = j->staleCheck = 0;
 }
 
 void jitFlush(struct Psx* p) {
@@ -677,8 +719,10 @@ void jitFlush(struct Psx* p) {
 	if (j->faultSite) memset(j->faultSite, 0, FAULTS * sizeof *j->faultSite);
 	j->faults = 0;
 	j->blockCount = 0;
+	j->roundCount = 0;
 	j->resumeBlock = NULL;
 	j->idleBlock = NULL;
+	memset(j->loops, 0, sizeof j->loops);
 	j->stats[5]++;
 	backendStubs(p, j);
 	backendFlush(j->arena, j->arena + j->used);
@@ -829,7 +873,9 @@ void jitInvalidate(struct Psx* p, uint32_t offset) {
 		if (!ramFast(b) || d >= (uint32_t) b->count) continue;
 		if (d > back) back = d;
 		if (b->count - d > ahead) ahead = b->count - d;
-		if (!p->dmaWriting && p->cycles - b->compiledAt < 33868800 / 10 && (p->cpu.biu & 0x800) && b->pc < 0xA0000000) keepCached(p, j, b);
+		if (!p->dmaWriting && !p->replayed && p->cycles - b->compiledAt < 33868800 / 10 && (p->cpu.biu & 0x800) && b->pc < 0xA0000000) {
+			keepCached(p, j, b);
+		}
 		retire(p, j, b);
 		*slot = NULL;
 	}

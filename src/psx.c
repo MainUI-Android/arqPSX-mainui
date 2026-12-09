@@ -273,10 +273,28 @@ static void ramState(struct Psx* p, struct SaveState* s) {
 	stateBytes(s, p->ram, p->ramMask + 1);
 }
 
+// What the Fast and Balanced modes' waiting-loop skips have seen (gpuPollSkip's reads, the recompiler's
+// loops) isn't in a state, so a state loaded forgets it. While frames are run again from states
+// (run-ahead, rewind, netplay's rollbacks), so does a state saved: a run from the state then goes on as
+// the one that saved it does, however that one went on before. (Otherwise saving changes nothing.)
+static void forgetLoops(struct Psx* p) {
+	memset(p->poll, 0, sizeof p->poll);
+	for (int w = 0; w < 2; w++) {
+		for (int i = 0; i < 4; i++) p->poll[w][i].at = INT64_MIN / 2;
+	}
+	memset(p->pollNext, 0, sizeof p->pollNext);
+	p->skipPc = 0;
+	p->skipAt = INT64_MIN / 2;
+	jitForgetLoops(p);
+}
+
 static void psxState(struct Psx* p, struct SaveState* s) {
 	char magic[4] = "APSX";
 	uint32_t version = STATE_VERSION;
-	if (s->data) spuSettle(s->load);
+	if (s->data) {
+		spuSettle(s->load);
+		if (s->load || p->replayed) forgetLoops(p);
+	}
 	STATE(s, magic);
 	STATE(s, version);
 	cpuState(p, s);
