@@ -31,18 +31,18 @@
 
 /*
   Games to test after changing code affecting CD reading and buffering:
-	Bedlam (massive graphics corruption)
-	Rise 2 (massive graphics corruption)
+	An isometric shooter (massive graphics corruption)
+	A 1996 robot fighting game, a sequel (massive graphics corruption)
 
-	Captain Commando (boss graphics corruption on first stage)
-	Gran Turismo (missing music; GetLocL must be valid and sector data must be ready simultaneous with clearing of status seek bit and setting of reading bit)
-	Harukanaru Toki no Naka de - Banjou Yuugi (needs GetLocL to reflect dancing around target seek position after seek completes; otherwise hangs on voice acting)
-	Incredible Crisis (needs GetLocL to be valid after a SeekL; otherwise hangs without music near start of "Etsuko and the Golden Pig")
-	Tomb Raider(needs GetLocP to reflect dancing around just before target seek position after seek completes; otherwise, CD-DA tracks at M:S:F=x:x:0 fail to play and game hangs)
-	Vib Ribbon, with extra audio CD
-	Mortal Kombat Trilogy, music resumption after pause.
+	A 1998 port of an arcade beat 'em up (boss graphics corruption on first stage)
+	A 1997 driving simulator (missing music; GetLocL must be valid and sector data must be ready simultaneous with clearing of status seek bit and setting of reading bit)
+	A Japanese romance game with voice acting (needs GetLocL to reflect dancing around target seek position after seek completes; otherwise hangs on voice acting)
+	A 1999 comedy minigame collection (needs GetLocL to be valid after a SeekL; otherwise hangs without music near the start of one of its stages)
+	A 1996 3D action adventure (needs GetLocP to reflect dancing around just before target seek position after seek completes; otherwise, CD-DA tracks at M:S:F=x:x:0 fail to play and game hangs)
+	A 1999 rhythm game that plays the player's own audio CDs, with an extra audio CD
+	A 1996 2D fighting game, music resumption after pause.
 
-  Nightmare Creatures hangs during startup for some CD timing alignments/windows, and it spams command 0x0A without properly waiting for it to complete.
+  A 1997 3D horror action game hangs during startup for some CD timing alignments/windows, and it spams command 0x0A without properly waiting for it to complete.
 */
 
 // TODO: async command counter and async command phase?
@@ -726,8 +726,8 @@ _Static_assert(sizeof(XA_SoundGroup) == 128, "XA_SoundGroup wrong size!");
 #define XA_CODING_STEREO	0x01
 
 // Special regression prevention test cases:
-//	Um Jammer Lammy (start doing poorly)
-//	Yarudora Series Vol.1 - Double Cast (non-FMV speech)
+//	A 1999 guitar rhythm game (start doing poorly)
+//	A 1998 Japanese anime-movie adventure (non-FMV speech)
 
 static bool XA_Test(const uint8_t *sdata)
 {
@@ -1014,7 +1014,7 @@ static void HandlePlayRead(void)
   if(Mode & MODE_AUTOPAUSE)
   {
    // Note: Some game(s) start playing in the pregap of a track(so don't replace this with a simple subq index == 0 check for autopause).
-   // Pitball enables autopause a while after playing starts.
+   // A 1996 futuristic sports game enables autopause a while after playing starts.
    //
    if(PlayTrackMatch == -1 && SubQChecksumOK)
     PlayTrackMatch = SubQBuf_Safe[0x1];
@@ -1559,7 +1559,7 @@ void CDC_Write(const int64_t timestamp, uint32_t A, uint8_t V)
 	 case 0x05:
 		if((IRQBuffer &~ V) != IRQBuffer && ResultsIn)
 		{
-		 // To debug icky race-condition related problems in "Psychic Detective", and to see if any games suffer from the same potential issue
+		 // To debug icky race-condition related problems in an FMV mystery game, and to see if any games suffer from the same potential issue
 		 // (to know what to test when we emulate CPU more accurately in regards to pipeline stalls and timing, which could throw off our kludge
 		 //  for this issue)
 		 
@@ -1815,7 +1815,7 @@ static void BeginSeek(uint32_t target, int after_seek)
 }
 #endif
 
-// Remove this function when we have better seek emulation; it's here because the Rockman complete works games(at least 2 and 4) apparently have finicky fubared CD
+// Remove this function when we have better seek emulation; it's here because the 1999 re-releases of a series of 8-bit action platformers (at least the second and fourth) apparently have finicky fubared CD
 // access code.
 static void PreSeekHack(int32_t target)
 {
@@ -2086,10 +2086,10 @@ static int32_t Command_Pause(const int arg_count, const uint8_t *args)
  }
  else
  {
-  CurSector -= MIN(4, SectorsRead);	// See: Bedlam, Rise 2
+  CurSector -= MIN(4, SectorsRead);	// See the first two games listed at the top
   SectorsRead = 0;
 
-  // "Viewpoint" flips out and crashes if reading isn't stopped (almost?) immediately.
+  // A port of an isometric arcade shooter flips out and crashes if reading isn't stopped (almost?) immediately.
   //ClearAudioBuffers();
   SectorPipe_Pos = SectorPipe_In = 0;
   ClearAIP();
@@ -2116,7 +2116,7 @@ static int32_t Command_Reset(const int arg_count, const uint8_t *args)
  WriteIRQ(CDCIRQ_ACKNOWLEDGE);
 
  Muted = false; // Does it get reset here?
- Mode = 0x20;	// Confirmed(and see "This Is Football 2").
+ Mode = 0x20;	// Confirmed(and see a European football game, the second of its series).
  CommandLoc = 0;
  //
  //

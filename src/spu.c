@@ -1517,7 +1517,7 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
     if(voice->ADSR.Phase != ADSR_RELEASE)
     {
      // TODO/FIXME:
-     //  To fix all the missing notes in "Dragon Ball GT: Final Bout" music, !voice->DecodePlayDelay instead of
+     //  To fix all the missing notes in a 1997 anime fighting game's music, !voice->DecodePlayDelay instead of
      //  voice->DecodePlayDelay < 3 is necessary, but that would cause the length of time for which the voice off is
      //  effectively ignored to be too long by about half a sample(rough test measurement).  That, combined with current
      //  CPU and DMA emulation timing inaccuracies(execution generally too fast), creates a significant risk of regressions

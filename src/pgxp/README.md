@@ -14,13 +14,13 @@ Note: This project is still very much a work in progress.
 * Reduced Triangle Culling (more detailed models)
 * Perspective Correct Texture Mapping (reduced texture distortion)
 
-Chrono Cross: Distortion of model geometry is significantly reduced, especially at a distance.
+A 1999 RPG: Distortion of model geometry is significantly reduced, especially at a distance.
 <img src=http://i.imgur.com/EtPOZtG.png>
 
-Ridge Racer Type 4: Higher precision culling calculations mean that small triangles are no longer culled
+A 1998 racing game: Higher precision culling calculations mean that small triangles are no longer culled
 <img src=http://i.imgur.com/JbFjTxY.png>
 
-Tomb Raider: 3D vertex coordinates mean affine texture mapping can be replaced by perspective correct mapping
+A 1996 3D action adventure: 3D vertex coordinates mean affine texture mapping can be replaced by perspective correct mapping
 <img src=http://i.imgur.com/vcd6eS2.png>
 
 ### Setup instructions

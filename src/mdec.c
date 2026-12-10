@@ -56,10 +56,10 @@
 */
 
 // Good test-case games:
-//	Dragon Knight 4(bad disc?)
-//	Final Fantasy 7 intro movie.
+//	A Japanese fantasy strategy RPG (bad disc?)
+//	A 1997 RPG's intro movie.
 //	GameShark Version 4.0 intro movie; (clever) abuse of DMA channel 0.
-//	SimCity 2000 startup.
+//	A 1996 port of a city-building simulation, its startup.
 
 
 #include <string.h>
