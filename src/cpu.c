@@ -818,6 +818,10 @@ void cpuStep(struct Psx* p) {
 			tty(p, c->r[4]);
 		}
 	}
+	// (before the fetch, which can fault: the exception reports whether this instruction is in a delay slot, not
+	// the last one)
+	c->inDelay = c->branched;
+	c->branched = false;
 	uint32_t instr = 0;
 	if (pc & 3) {
 		c->badVaddr = pc;
@@ -840,8 +844,6 @@ void cpuStep(struct Psx* p) {
 		// The CPU clock option: the instruction's cycle at that clock (the bus's waits as they are)
 		for (c->clockPart += 100; c->clockPart >= p->cpuClock; c->clockPart -= p->cpuClock) p->cycles++;
 	}
-	c->inDelay = c->branched;
-	c->branched = false;
 	if (irqPending(p) && (instr >> 26) != 0x12) {
 		EXCEPTION(EXC_INT);
 		return;

@@ -1146,6 +1146,14 @@ void backendStubs(struct Psx* p, struct Jit* j) {
 	j->dispatch = e.p;
 	aDpR(&e, C_AL, D_CMP, true, 0, RC, RL, S_LSL, 0);
 	aB(&e, C_GE, j->leave);
+	// (a block is entered neither between a branch and its delay slot nor while the caches are isolated, for
+	// which the blocks' stores don't look: cpuRun and jitRun see to it, and so does this)
+	ldrbP(&e, R1, OFF(cpu.branched));
+	aDpI(&e, C_AL, D_CMP, true, 0, R1, 0);
+	aB(&e, C_NE, j->leave);
+	ldrP(&e, R1, OFF(cpu.sr));
+	aDpI(&e, C_AL, D_TST, true, 0, R1, 0x10000);
+	aB(&e, C_NE, j->leave);
 	ldrP(&e, R0, OFF(cpu.pc));
 	aUbfx(&e, R1, R0, 2, 21);
 	_Static_assert(TABLE_SIZE == 1 << 21, "the dispatcher's index");

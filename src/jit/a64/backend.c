@@ -1558,6 +1558,12 @@ void backendStubs(struct Psx* p, struct Jit* j) {
 	j->dispatchPc = e.p;
 	aCmpX(&e, X21, X22);
 	aBcond(&e, C_GE, j->leave);
+	// (a block is entered neither between a branch and its delay slot nor while the caches are isolated, for
+	// which the blocks' stores don't look: cpuRun and jitRun see to it, and so does this)
+	aLdrb(&e, X5, X19, OFF(cpu.branched));
+	aCbnz(&e, X5, j->leave);
+	aLdr(&e, X5, X19, OFF(cpu.sr));
+	aTbnz(&e, X5, 16, j->leave);
 	// (the block table follows the page table)
 	aUbfx(&e, X1, X0, 2, __builtin_ctz(TABLE_SIZE));
 	aAddImm(&e, X1, X1, PAGES, X3);

@@ -168,3 +168,19 @@ set_target_properties(cd-speed-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_
 add_test(NAME cd-speed COMMAND cd-speed-test)
 
 add_test(NAME openbios-cd-speed COMMAND openbios-card-test cdread)
+
+add_executable(delay-slot-exception-test EXCLUDE_FROM_ALL tests/delay-slot-exception.c)
+target_link_libraries(delay-slot-exception-test PRIVATE arq_psx)
+set_target_properties(delay-slot-exception-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+add_test(NAME delay-slot-exception COMMAND delay-slot-exception-test)
+
+# The recompiler against the interpreter on random programs (not on a host without a recompiler)
+if(NOT JIT_SOURCE STREQUAL src/jit/nojit.c)
+	add_executable(jit-diff-test EXCLUDE_FROM_ALL tests/jit-diff.c)
+	target_link_libraries(jit-diff-test PRIVATE arq_psx)
+	set_target_properties(jit-diff-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+	# (the three recompilers: x86-64, AArch64 and ARMv7)
+	if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|arm.*)$")
+		add_test(NAME jit-diff COMMAND jit-diff-test 3000)
+	endif()
+endif()

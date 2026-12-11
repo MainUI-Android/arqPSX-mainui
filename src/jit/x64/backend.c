@@ -1028,6 +1028,12 @@ void backendStubs(struct Psx* p, struct Jit* j) {
 	j->dispatch = e.p;
 	xAluRR(&e, X_CMP, 8, R(R13), R14);
 	xJcc(&e, CC_GE, j->leave);
+	// (a block is entered neither between a branch and its delay slot nor while the caches are isolated, for
+	// which the blocks' stores don't look: cpuRun and jitRun see to it, and so does this)
+	xAluI(&e, X_CMP, 1, P(cpu.branched), 0);
+	xJcc(&e, CC_NE, j->leave);
+	xTestI(&e, 4, P(cpu.sr), 0x10000);
+	xJcc(&e, CC_NE, j->leave);
 	xLoad(&e, 4, RAX, P(cpu.pc));
 	xMovRR(&e, 4, RCX, RAX);
 	xShiftI(&e, X_SHR, 4, R(RCX), 2);
