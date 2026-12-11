@@ -318,6 +318,33 @@ static inline void stateBytes(struct SaveState* s, void* v, size_t n) {
 }
 #define STATE(s, v) stateBytes(s, &(v), sizeof(v))
 
+// A loaded state is checked. A state can come from a file or a netplay host, so once one is put back
+// each part brings what it says into the range the console can give it: what picks from a table or
+// a buffer, counts toward something or waits for a cycle, and every bool. The checks run once a load,
+// never in the emulation's loop, and change nothing in a state the core saved itself.
+
+// Bools a state set, each 0 or 1 again (read as bytes: a bool holding anything else can't be read)
+_Static_assert(sizeof(bool) == 1, "a bool is a byte");
+static inline void stateBools(bool* const* b, size_t n) {
+	for (size_t i = 0; i < n; i++) {
+		uint8_t v;
+		memcpy(&v, b[i], 1);
+		v = v != 0;
+		memcpy(b[i], &v, 1);
+	}
+}
+#define STATE_BOOLS(...) stateBools((bool* const[]) { __VA_ARGS__ }, sizeof((bool* const[]) { __VA_ARGS__ }) / sizeof(bool*))
+
+static inline int64_t stateClamp(int64_t v, int64_t lo, int64_t hi) {
+	return v < lo ? lo : v > hi ? hi : v;
+}
+
+// A cycle a state says something is due at, or last ran at (ahead 0): not before power-on (cycle 0)
+// and no further ahead of the CPU's cycle now than it can be.
+static inline void stateCycle(int64_t* at, int64_t now, int64_t ahead) {
+	*at = stateClamp(*at, 0, now + ahead);
+}
+
 // psx.c
 struct Psx* psxCreate(void);
 void psxDestroy(struct Psx* p);
@@ -343,6 +370,8 @@ void cheatApply(struct Psx* p);
 
 // cpu.c
 void cpuReset(struct Psx* p);
+// After a state is loaded, into range (cpuLoaded, dmaLoaded, timersLoaded, sioLoaded; psx.c calls them)
+void cpuLoaded(struct Psx* p);
 void cpuRun(struct Psx* p, int64_t until);
 void cpuStep(struct Psx* p);
 uint32_t cpuFetch(struct Psx* p, uint32_t address);
@@ -403,6 +432,7 @@ void busWrite8(struct Psx* p, uint32_t address, uint32_t value);
 uint32_t dmaRead(struct Psx* p, uint32_t address);
 void dmaWrite(struct Psx* p, uint32_t address, uint32_t value);
 void dmaRun(struct Psx* p);
+void dmaLoaded(struct Psx* p);
 
 // timers.c
 uint32_t timerRead(struct Psx* p, uint32_t address);
@@ -412,6 +442,7 @@ void timersHblank(struct Psx* p);
 void timersVblank(struct Psx* p, bool in);
 void timersDots(struct Psx* p, uint32_t dots);
 void timersHretrace(struct Psx* p, bool in);
+void timersLoaded(struct Psx* p);
 
 // gpu.c
 void gpuReset(struct Psx* p);
@@ -454,6 +485,7 @@ uint32_t gpuDotClock(struct Psx* p);
 uint32_t sioRead(struct Psx* p, uint32_t address, int size);
 void sioWrite(struct Psx* p, uint32_t address, uint32_t value, int size);
 void sioRun(struct Psx* p);
+void sioLoaded(struct Psx* p);
 void sioFormatCard(struct Memcard* c);
 // The pads as at power-on (their kind and what's pressed kept).
 void sioPowerPads(struct Psx* p);
@@ -514,7 +546,7 @@ bool mdecCanRead(struct Psx* p);
 void mdecClock(struct Psx* p, void (*step)(struct Psx*));
 bool mdecBusy(struct Psx* p);
 void mdecDmaWrite(struct Psx* p, uint32_t value);
-void mdecState(struct SaveState* s);
+void mdecState(struct Psx* p, struct SaveState* s);
 
 #endif
 

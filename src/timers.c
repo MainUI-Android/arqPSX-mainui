@@ -214,6 +214,23 @@ void timersVblank(struct Psx* p, bool in) {
 	p->vblank = in;
 }
 
+// After a state is put back (the cycle count already checked): each timer's registers to the bits
+// they keep (the counter's 16, so that the cycles to its target or its wrap aren't negative),
+// counting one of its three ways, the eighths of timer 2's divider under 8, and the cycle
+// the timers counted to not after the CPU's.
+__attribute__((cold)) void timersLoaded(struct Psx* p) {
+	for (int i = 0; i < 3; i++) {
+		struct Timer* t = &p->timer[i];
+		t->counter &= 0xFFFF;
+		t->mode &= 0x1FFF;
+		t->target &= 0xFFFF;
+		t->div8 &= 7;
+		t->counting = (int) stateClamp(t->counting, -1, 1);
+		STATE_BOOLS(&t->irqDone);
+	}
+	stateCycle(&p->timersAt, p->cycles, 0);
+}
+
 uint32_t timerRead(struct Psx* p, uint32_t address) {
 	int i = address >> 4 & 3;
 	if (i == 3) {

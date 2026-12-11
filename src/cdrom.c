@@ -2730,6 +2730,80 @@ void cdromSetDisc(struct Psx* p, struct Disc* disc, bool trayOpen) {
 }
 
 // The disc itself (its TOC, ID and whether it's a PlayStation one) stays the one in the drive.
+// After a state is put back (the CPU's cycle count already checked): Mednafen's post-load clamps, which
+// the port had lost, and more. Every place in a buffer within it (the sector pipe's two sectors, the
+// results' 16 bytes, the arguments' 16 and 32, the data FIFO's 4096, the sector buffer's 2340, the
+// queued results' 16), and each count no more than its buffer holds. The CD audio's rate one the
+// drive plays at, its samples within the buffer (2 a step at double speed, so its size a sector's
+// at most) and the resampler's phase one of its 7. A command in its last phase one that has one
+// (else it's called through a null pointer), its phase one of -1 to 2. The drive's status one it
+// has. Each countdown within 2^30 cycles; the SPU's within a sample, at least 1, as the clock loop
+// steps by it during the startup delay; a raised IRQ still waits for the CPU's ack (its counter
+// running), as WriteIRQ asserts. The sectors within 2^20 of the start, so that seek times don't
+// overflow. The cycle the drive ran to not after the CPU's and within 2^30 cycles of it, as
+// CDC_Update counts the cycles between in 32 bits.
+static __attribute__((cold)) void cdromLoaded(void)
+{
+ const int32_t far = 1 << 30;
+
+ SectorPipe_Pos %= SectorPipe_Count;
+ if(SectorPipe_In > SectorPipe_Count)
+  SectorPipe_In = SectorPipe_Count;
+ ResultsWP &= 0xF;
+ ResultsRP &= 0xF;
+ ResultsIn &= 0x1F;
+ ArgsWP &= 0x1F;
+ ArgsRP &= 0x1F;
+ if(ArgsReceiveIn > sizeof ArgsReceiveBuf)
+  ArgsReceiveIn = sizeof ArgsReceiveBuf;
+ RegSelector &= 3;
+ DMABuffer.read_pos &= sizeof DMABuffer.data - 1;
+ DMABuffer.write_pos &= sizeof DMABuffer.data - 1;
+ if(DMABuffer.in_count > sizeof DMABuffer.data)
+  DMABuffer.in_count = sizeof DMABuffer.data;
+ if(SB_In > sizeof SB)
+  SB_In = sizeof SB;
+ if(AsyncResultsPendingCount > sizeof AsyncResultsPending)
+  AsyncResultsPendingCount = sizeof AsyncResultsPending;
+ if(AsyncIRQPending > CDCIRQ_DISC_ERROR)
+  AsyncIRQPending = CDCIRQ_NONE;
+ IRQBuffer &= 0x1F;
+
+ if(AudioBuffer.Freq != 0 && AudioBuffer.Freq != 3 && AudioBuffer.Freq != 6 && AudioBuffer.Freq != 7 && AudioBuffer.Freq != 14)
+  AudioBuffer.Freq = 0;
+ if(AudioBuffer.Size > 18 * 8 * 28)
+  AudioBuffer.Size = 18 * 8 * 28;
+ if(AudioBuffer.ReadPos > AudioBuffer.Size)
+  AudioBuffer.ReadPos = AudioBuffer.Size;
+ ADPCM_ResampCurPos &= 0x1F;
+ ADPCM_ResampCurPhase %= 7;
+
+ PendingCommandPhase = (int)stateClamp(PendingCommandPhase, -1, 2);
+ if(PendingCommandPhase >= 2 && (PendingCommand >= 0x20 || !Commands[PendingCommand].func2))
+  PendingCommandCounter = 0;
+ if(DriveStatus < DS_STANDBY || DriveStatus > DS_READING)
+  DriveStatus = DS_STOPPED;
+ if(StatusAfterSeek < DS_STANDBY || StatusAfterSeek > DS_READING)
+  StatusAfterSeek = DS_STOPPED;
+ SeekFinished = (int)stateClamp(SeekFinished, -1, 1);
+
+ DiscStartupDelay = (int32_t)stateClamp(DiscStartupDelay, -far, far);
+ CDCReadyReceiveCounter = (int32_t)stateClamp(CDCReadyReceiveCounter, -far, far);
+ PendingCommandCounter = (int32_t)stateClamp(PendingCommandCounter, -far, far);
+ PSRCounter = (int32_t)stateClamp(PSRCounter, -far, far);
+ ReportStartupDelay = (int32_t)stateClamp(ReportStartupDelay, -far, far);
+ SPUCounter = (int32_t)stateClamp(SPUCounter, 1, 768);
+ if((IRQBuffer & 0xF) && CDCReadyReceiveCounter <= 0)
+  CDCReadyReceiveCounter = 2000;
+
+ CurSector = (int32_t)stateClamp(CurSector, -(1 << 20), 1 << 20);
+ SeekTarget = (int32_t)stateClamp(SeekTarget, -(1 << 20), 1 << 20);
+ CommandLoc = (int32_t)stateClamp(CommandLoc, -(1 << 20), 1 << 20);
+
+ lastts = stateClamp(lastts, P->cycles - far, P->cycles);
+ STATE_BOOLS(&DiscChanged, &SubQChecksumOK, &HeaderBufValid, &Forward, &Backward, &Muted, &HoldLogicalPos, &CommandLoc_Dirty, &irqLevel);
+}
+
 void cdromState(struct SaveState* s) {
  STATE(s, DiscChanged);
  STATE(s, DiscStartupDelay);
@@ -2799,4 +2873,6 @@ void cdromState(struct SaveState* s) {
  STATE(s, rz);
  STATE(s, rc);
  STATE(s, rlcgo);
+ if(s->load && s->data)
+  cdromLoaded();
 }

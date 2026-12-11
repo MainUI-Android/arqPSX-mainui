@@ -3587,6 +3587,99 @@ static void gpuPartner(struct Gpu* to, const struct Gpu* from) {
 	memcpy(to->vram, from->vram, sizeof to->vramStore);
 }
 
+// A vertex a state gave (a quad's first triangle, a polyline's last point): its position within what
+// a vertex and the drawing offset add up to, its colour and texel 8 bits each, and PGXP's precise
+// position only within a pixel of it, as pgxpVertices keeps one.
+static void vertexLoaded(struct GpuVertex* v) {
+	STATE_BOOLS(&v->precise, &v->validW);
+	v->x = (int32_t) stateClamp(v->x, -2048, 2047);
+	v->y = (int32_t) stateClamp(v->y, -2048, 2047);
+	v->u &= 0xFF;
+	v->v &= 0xFF;
+	v->r &= 0xFF;
+	v->g &= 0xFF;
+	v->b &= 0xFF;
+	if (fabsf(v->px - (float) v->x) > 1.0f || fabsf(v->py - (float) v->y) > 1.0f) v->precise = false;
+}
+
+// After a state is put back (the CPU's cycle count already checked), before the drawing threads and
+// the GL renderer take it: each register to the bits its command keeps (the drawing area bounds every
+// pixel drawn, the display's start the rows and columns read out); the FIFO's place and count within
+// its 32 words; a command in progress one there is, with its code, and a transfer's rectangle and
+// position within VRAM and each other (vramSkip divides by its width). The line timing: the clock
+// ratio one of the two, a field's lines as many as a field has (scanline divides by it), the line's
+// counters within a line, and the cycles of the next line edge and the next wake no further ahead
+// than a field (else the GPU would wait for them however far off). The drawing time within what
+// commands can take from it, and the cycle the GPU ran to not after the CPU's and less than 2^30
+// cycles before it, so the clocks between stay within 32 bits.
+static __attribute__((cold)) void gpuLoaded(struct Psx* p) {
+	struct Gpu* g = &p->gpu;
+	STATE_BOOLS(&g->dither, &g->drawDisplayed, &g->texDisable, &g->texDisableAllowChange, &g->irq, &g->displayOff,
+	            &g->phaseChange, &g->inVblank, &g->field, &g->fieldReadout, &g->skip, &g->frameDone);
+	g->dmaControl &= 3;
+	g->clipX0 &= 1023;
+	g->clipY0 &= 1023;
+	g->clipX1 &= 1023;
+	g->clipY1 &= 1023;
+	g->offX = sx11((uint32_t) g->offX & 2047);
+	g->offY = sx11((uint32_t) g->offY & 2047);
+	g->maskSet &= 0x8000;
+	g->maskEval &= 0x8000;
+	g->tww &= 0x1F;
+	g->twh &= 0x1F;
+	g->twx &= 0x1F;
+	g->twy &= 0x1F;
+	g->texPageX &= 0x3C0;
+	g->texPageY &= 0x100;
+	g->spriteFlip &= 0x3000;
+	g->abr &= 3;
+	g->texMode &= 3;
+	recalcWindow(g);
+	g->fifoRead &= 31;
+	g->fifoCount = (int) stateClamp(g->fifoCount, 0, 32);
+	g->inCommandCode &= 0xFF;
+	if ((g->inCommand == CMD_QUAD && (g->inCommandCode & 0xE8) != 0x28) || (g->inCommand == CMD_PLINE && (g->inCommandCode & 0xE8) != 0x48) ||
+	    (g->inCommand != CMD_NONE && g->inCommand != CMD_FBWRITE && g->inCommand != CMD_FBREAD && g->inCommand != CMD_QUAD && g->inCommand != CMD_PLINE)) {
+		g->inCommand = CMD_NONE;
+	}
+	for (int i = 0; i < 3; i++) vertexLoaded(&g->quad[i]);
+	vertexLoaded(&g->lineLast);
+	g->quadClut &= 0xFFFF;
+	g->rwX &= 0x3FF;
+	g->rwY &= 0x3FF;
+	if (g->rwW > 0x400) g->rwW = 0x400;
+	if (g->rwH > 0x200) g->rwH = 0x200;
+	if ((g->inCommand == CMD_FBWRITE || g->inCommand == CMD_FBREAD) &&
+	    (!g->rwW || !g->rwH || g->rwCurX - g->rwX >= g->rwW || g->rwCurY - g->rwY >= g->rwH)) {
+		g->inCommand = CMD_NONE;
+	}
+	g->displayX &= 0x3FE;
+	g->displayY &= 0x1FF;
+	g->hStart &= 0xFFF;
+	g->hEnd &= 0xFFF;
+	g->displayMode &= 0xFF;
+	g->curYOffset &= 0x1FF;
+	g->curLineY &= 0x1FF;
+	if (g->clockRatio != 102948 && g->clockRatio != 103896) g->clockRatio = p->pal ? 102948 : 103896;
+	g->clockCounter &= 0xFFFF;
+	g->edgeClock &= 0xFFFF;
+	if (g->lineCyclesMode >> 4) {
+		g->lineCycles = ((int64_t) (g->lineCyclesMode & 8 ? 3405 : 3413) << 16) / (g->lineCyclesMode >> 4);
+	} else {
+		g->lineCyclesMode = 0;
+		g->lineCycles = 0;
+	}
+	g->linesPerField = (uint32_t) stateClamp(g->linesPerField, 262, 314);
+	g->scanline %= g->linesPerField;
+	if (g->dotCounter >= 10) g->dotCounter = 0;
+	if (g->lineCounter > 3413) g->lineCounter = 3413;
+	g->linePhase &= 1;
+	stateCycle(&g->edgeAt, p->cycles, 1 << 22);
+	stateCycle(&g->nextAt, p->cycles, 1 << 22);
+	g->drawTime = (int32_t) stateClamp(g->drawTime, INT32_MIN / 2, 256);
+	g->last = stateClamp(g->last, p->cycles - ((int64_t) 1 << 30), p->cycles);
+}
+
 // The GPU and VRAM. Loaded, the drawing thread's and the GL renderer's GPUs start again from them.
 void gpuState(struct Psx* p, struct SaveState* s) {
 	struct Gpu* g = &p->gpu;
@@ -3611,6 +3704,7 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 	g->drawParity = drawParity;
 	g->glr = glr;
 	p->vramStale = false;
+	gpuLoaded(p);
 	if (t) {
 		gpuSync(p);
 		t->forget = true;

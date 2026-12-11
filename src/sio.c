@@ -880,6 +880,41 @@ void sioWrite(struct Psx* p, uint32_t address, uint32_t value, int size) {
 	startPending(p);
 }
 
+// After a state is put back (the cycle count already checked; the pads' kinds, which cards are in and
+// which multitaps are kept from before). A pad's queued reply stays within its 8 bytes. A card in the
+// middle of reading a sector, or about to, has a sector on the card (phase 1002 makes any other
+// 0xFFFF, which ends the read at 1004). A multitap's byte count stays at most 255, as it counts. A
+// mouse's motion is within what sioMouseInput keeps it to.
+static void padLoaded(struct Pad* d) {
+	if (d->txPos < 0 || d->txPos > 8) d->txPos = 8;
+	if (d->txCount < 0 || d->txCount > 8 - d->txPos) d->txCount = 0;
+	d->mouseX = (int32_t) stateClamp(d->mouseX, 30 * -128, 30 * 127);
+	d->mouseY = (int32_t) stateClamp(d->mouseY, 30 * -128, 30 * 127);
+	STATE_BOOLS(&d->analogButton, &d->analogMode, &d->analogLocked, &d->config, &d->daRumble, &d->analogButtonWas, &d->dtr,
+	            &d->trigger, &d->triggerHeld, &d->gunReload, &d->hitDetect, &d->aimed);
+}
+
+__attribute__((cold)) void sioLoaded(struct Psx* p) {
+	struct Sio* s = &p->sio;
+	for (int i = 0; i < 2; i++) {
+		struct Memcard* c = &s->card[i];
+		if (c->phase >= 1003 && c->phase < 1024 + 128 && c->address >= sizeof c->data >> 7) {
+			c->address = 0xFFFF;
+			if (c->phase >= 1024) c->phase = -1;
+		}
+		STATE_BOOLS(&c->fresh, &c->dirty, &c->dtr);
+		struct Tap* t = &s->tap[i];
+		t->byteCounter = (int) stateClamp(t->byteCounter, 0, 255);
+		STATE_BOOLS(&t->dtr, &t->mcMode, &t->full, &t->fullSetting, &t->prevFull, &t->commandError);
+		padLoaded(&s->pad[i]);
+		for (int k = 0; k < 3; k++) padLoaded(&t->pad[k]);
+	}
+	stateCycle(&s->doneAt, p->cycles, (int64_t) 1 << 40);
+	stateCycle(&s->dsrAt, p->cycles, (int64_t) 1 << 40);
+	stateCycle(&s->dsrUntil, p->cycles, (int64_t) 1 << 40);
+	STATE_BOOLS(&s->txPending, &s->txBusy, &s->rxAvail, &s->irq);
+}
+
 // An empty, formatted card (Mednafen's memcard.cpp Format()).
 void sioFormatCard(struct Memcard* c) {
 	memset(c->data, 0, sizeof c->data);

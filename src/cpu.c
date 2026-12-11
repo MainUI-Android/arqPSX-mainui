@@ -226,6 +226,22 @@ void cpuReset(struct Psx* p) {
 	}
 }
 
+// After a state is put back (the cycle count already checked): the load in flight is to one of the 32
+// registers or none, as commitLoad and the recompilers' index the registers with it; the register
+// whose load wait the next instructions hide is one of the 32 too. A multiply's, a divide's or the
+// GTE's result is due at most a few cycles on (each waits for it a cycle at a time), and the clock
+// option's part of a cycle is under 65536 hundredths (it's under the clock's percentage).
+__attribute__((cold)) void cpuLoaded(struct Psx* p) {
+	struct Cpu* c = &p->cpu;
+	if (c->ldReg > 31 && c->ldReg != NO_LOAD) c->ldReg = NO_LOAD;
+	if (c->readFudge > NO_LOAD) c->readFudge = NO_LOAD;
+	c->absorbWhich &= 0x1F;
+	if (c->clockPart < 0 || c->clockPart >= 65536) c->clockPart = 0;
+	stateCycle(&c->muldivDone, p->cycles, 1024);
+	stateCycle(&c->gteDone, p->cycles, 1024);
+	STATE_BOOLS(&c->branched, &c->inDelay);
+}
+
 static inline bool irqPending(struct Psx* p) {
 	struct Cpu* c = &p->cpu;
 	uint32_t cause = (c->cause & ~0x400u) | ((p->iStat & p->iMask) ? 0x400 : 0);

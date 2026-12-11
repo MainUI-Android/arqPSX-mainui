@@ -174,6 +174,17 @@ target_link_libraries(delay-slot-exception-test PRIVATE arq_psx)
 set_target_properties(delay-slot-exception-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 add_test(NAME delay-slot-exception COMMAND delay-slot-exception-test)
 
+# Loaded states brought into range, and saved again the same. The CD-ROM's, SPU's and MDEC's sources are
+# built into the test (tests/state-check-*.c), in place of the library's, to find their fields in a state.
+add_executable(state-check-test EXCLUDE_FROM_ALL tests/state-check.c tests/state-check-cdrom.c tests/state-check-spu.c
+	tests/state-check-mdec.c)
+target_link_libraries(state-check-test PRIVATE arq_psx)
+set_target_properties(state-check-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+foreach(state_case cpu-load-register cdrom-sector-pipe cdrom-command mdec-quant-index spu-decode-position spu-reverb-position
+	gpu-lines round-trip)
+	add_test(NAME state-check-${state_case} COMMAND state-check-test ${state_case})
+endforeach()
+
 # The recompiler against the interpreter on random programs (not on a host without a recompiler)
 if(NOT JIT_SOURCE STREQUAL src/jit/nojit.c)
 	add_executable(jit-diff-test EXCLUDE_FROM_ALL tests/jit-diff.c)

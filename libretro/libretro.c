@@ -1846,8 +1846,9 @@ bool retro_unserialize(const void* data, size_t size) {
 	if (size == at + sizeof h) memcpy(&h, (const uint8_t*) data + at, sizeof h);
 	else if (size != at) return false;
 	if (!psxLoadState(psx, data, at)) return false;
-	startFrames = h.startFrames;
-	startPulse = h.startPulse;
+	// (Start held at most 2^30 frames, so counting on can't overflow; its pulse at most START_PULSE)
+	startFrames = h.startFrames < 0 ? 0 : h.startFrames > 1 << 30 ? 1 << 30 : h.startFrames;
+	startPulse = h.startPulse < 0 ? 0 : h.startPulse > START_PULSE ? START_PULSE : h.startPulse;
 	startUsed = h.startUsed;
 	hotkeyDown = h.down;
 	for (int n = 0; n < 2; n++) {

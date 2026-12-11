@@ -496,6 +496,9 @@ static INLINE void WriteImageData(uint16_t V, int32_t* eat_cycles)
 //
 //
 //
+// (the counter before MDEC_Run's waits, and after them below: a phase is an even number under twice
+// their count)
+enum { MDR_COUNTER_BEFORE = __COUNTER__ };
 #define MDEC_WAIT_COND(n)  { case __COUNTER__: if(!(n)) { MDRPhase = __COUNTER__ - MDRPhaseBias - 1; return; } }
 
 #define MDEC_WRITE_FIFO(n) { MDEC_WAIT_COND((0x20 - OutFIFO.count)); fifoWrite(&OutFIFO, n);  }
@@ -638,6 +641,11 @@ void MDEC_Run(int32_t clocks)
   } // end for(;;)
  }
 }
+
+// MDEC_Run's waits: 7 (reading the command, its clock, a word to decode, its clocks, writing a word
+// out, a word of the quantization tables, of the IDCT's), the fifth the write's.
+enum { MDR_PHASES = (__COUNTER__ - MDR_COUNTER_BEFORE - 2) / 2, MDR_WRITE_PHASE = 4 * 2 };
+_Static_assert(MDR_PHASES == 7, "MDR_WRITE_PHASE is the fifth of MDEC_Run's waits");
 
 void MDEC_DMAWrite(uint32_t V)
 {
@@ -857,7 +865,42 @@ bool mdecCanRead(struct Psx* p) {
  return (Control & (1U << 29)) && OutFIFO.count > 0;
 }
 
-void mdecState(struct SaveState* s) {
+// After a state is put back (the CPU's cycle count already checked): the tables' and the block's
+// places within them, the FIFOs' within their 32 words, the block being decoded one of the six,
+// the pixels made no more than the buffer's 48 words, MDEC_Run's phase one of its waits (else it
+// never runs again), and, waiting to write a word out, one still to write (else the word past the
+// buffer is written). The words a DMA read moves on by one of the three a format has; the clock
+// within what MDEC_Run takes from it and the cycle it ran to not after the CPU's.
+static __attribute__((cold)) void mdecLoaded(struct Psx* p)
+{
+ QMIndex &= 0x7F;
+ IDCTMIndex &= 0x3F;
+ if(CoeffIndex > 63)
+  CoeffIndex = 0;
+ if(DecodeWB > 5)
+  DecodeWB = 0;
+ InFIFO.read &= 0x1F;
+ OutFIFO.read &= 0x1F;
+ if(InFIFO.count > 0x20)
+  InFIFO.count = 0x20;
+ if(OutFIFO.count > 0x20)
+  OutFIFO.count = 0x20;
+ if(PixelBufferCount32 > 48)
+  PixelBufferCount32 = 48;
+ if(PixelBufferReadOffset > 48)
+  PixelBufferReadOffset = 48;
+ if((MDRPhase & 1) || MDRPhase >= 2 * MDR_PHASES)
+  MDRPhase = 0;
+ if(MDRPhase == MDR_WRITE_PHASE && PixelBufferReadOffset >= PixelBufferCount32)
+  MDRPhase = 0;
+ if(RAMOffsetWWS != 0 && RAMOffsetWWS != 4 && RAMOffsetWWS != 6)
+  RAMOffsetWWS = 0;
+ ClockCounter = (int32_t)stateClamp(ClockCounter, -0x10000, 128);
+ stateCycle(&mdecLast, p->cycles, 0);
+ STATE_BOOLS(&InCommand);
+}
+
+void mdecState(struct Psx* p, struct SaveState* s) {
  STATE(s, ClockCounter);
  STATE(s, MDRPhase);
  STATE(s, InFIFO);
@@ -884,6 +927,8 @@ void mdecState(struct SaveState* s) {
  STATE(s, RAMOffsetCounter);
  STATE(s, RAMOffsetWWS);
  STATE(s, mdecLast);
+ if(s->load && s->data)
+  mdecLoaded(p);
  // (a block's coefficients past CoeffIndex are 0, which an older state may not have)
  if(s->load && s->data && CoeffIndex)
   for(unsigned i = CoeffIndex; i < 64; i++)

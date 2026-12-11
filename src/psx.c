@@ -288,6 +288,24 @@ static void forgetLoops(struct Psx* p) {
 	jitForgetLoops(p);
 }
 
+// After a state is put back: the machine's own cycles and registers in range (see psx.h), then the
+// CPU's, the DMA's, the timers' and the ports'. The cycle count stays below 2^60 (34,000 years), so
+// no cycle a part works out from it overflows; nothing waits past the next event's gap.
+static __attribute__((cold)) void psxLoaded(struct Psx* p) {
+	p->cycles = stateClamp(p->cycles, 0, (int64_t) 1 << 60);
+	stateCycle(&p->nextEvent, p->cycles, EVENT_GAP_FAST);
+	if (p->dmaSteal > 200) p->dmaSteal = 200;
+	p->iStat &= 0x7FF;
+	p->iMask &= 0x7FF;
+	stateCycle(&p->frameStart, p->cycles, 0);
+	stateCycle(&p->lightpenAt, p->cycles, (int64_t) 1 << 40);
+	STATE_BOOLS(&p->vblank, &p->hretrace);
+	cpuLoaded(p);
+	dmaLoaded(p);
+	timersLoaded(p);
+	sioLoaded(p);
+}
+
 static void psxState(struct Psx* p, struct SaveState* s) {
 	char magic[4] = "APSX";
 	uint32_t version = STATE_VERSION;
@@ -349,11 +367,12 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 		p->sio.card[i].present = card[i];
 		p->sio.tap[i].on = tap[i];
 	}
+	if (s->load && s->data) psxLoaded(p);
 	gteState(s);
 	gpuState(p, s);
 	spuState(s);
 	cdromState(s);
-	mdecState(s);
+	mdecState(p, s);
 }
 
 size_t psxStateSize(struct Psx* p) {

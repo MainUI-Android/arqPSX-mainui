@@ -955,7 +955,7 @@ static void CacheEnvelope(SPU_Voice *voice)
 
  ADSR->AttackExp = (bool)(raw & (1 << 15));
  ADSR->ReleaseExp = (bool)(raw & (1 << 21));
- ADSR->SustainExp = (bool)(raw & (1 << 31));
+ ADSR->SustainExp = (bool)(raw & (1u << 31));
  ADSR->SustainDec = (bool)(raw & (1 << 30));
 
  ADSR->AttackRate = Ar;
@@ -2338,6 +2338,68 @@ int spuSamples(int16_t* out) {
  return SPU_EndFrame(out);
 }
 
+// After a state is put back: each voice's places in SPU RAM and in its 32-sample ring within them (the
+// decoder writes 4 samples at a time from a multiple of 4), its filter one of the 16, its delay before
+// playing at most the 4 a key-on sets, its phase under a sample and its last sample 16 bits (the next
+// voice's frequency modulation multiplies by it); the envelope's phase one of the four and its rates
+// within what ADSRControl gives them (CalcVCDelta shifts by them). The voices' masks to the 24 voices
+// (the quiet ones index Voices). The transfer, capture and reverb addresses within SPU RAM and the
+// reverb's resampler within its ring; the volumes 16 bits; the clock within a sample (1 to 768 cycles
+// left, as SPU_UpdateFromCDC leaves it); the samples made this frame no more than the buffer holds.
+static __attribute__((cold)) void spuLoaded(void)
+{
+ for(unsigned i = 0; i < 24; i++)
+ {
+  SPU_Voice* v = &Voices[i];
+  SPU_ADSR* a = &v->ADSR;
+
+  if(v->DecodePlayDelay > 4)
+   v->DecodePlayDelay = 4;
+  v->DecodeWritePos &= 0x1C;
+  v->DecodeReadPos &= 0x1F;
+  v->DecodeWeight &= 0xF;
+  v->CurPhase &= 0xFFF;
+  v->StartAddr &= 0x3FFFF;
+  v->CurAddr &= 0x3FFFF;
+  v->LoopAddr &= 0x3FFFF;
+  v->PreLRSample = (int32_t)stateClamp(v->PreLRSample, -32768, 32767);
+  a->Phase &= 3;
+  a->AttackRate &= 0x7F;
+  a->DecayRate &= 0x3C;
+  a->SustainRate &= 0x7F;
+  a->ReleaseRate &= 0x7C;
+  a->SustainLevel = (int32_t)stateClamp(a->SustainLevel, 0, 0x8000);
+  STATE_BOOLS(&v->IgnoreSampLA, &a->AttackExp, &a->SustainExp, &a->SustainDec, &a->ReleaseExp);
+ }
+
+ FM_Mode &= 0xFFFFFF;
+ Noise_Mode &= 0xFFFFFF;
+ Reverb_Mode &= 0xFFFFFF;
+ VoiceOn &= 0xFFFFFF;
+ VoiceOff &= 0xFFFFFF;
+ BlockEnd &= 0xFFFFFF;
+ QuietVoices &= 0xFFFFFF;
+ QuietZeroed &= 0xFFFFFF;
+
+ RWAddr &= 0x3FFFF;
+ IRQAddr &= 0x3FFFF;
+ CWA &= 0x1FF;
+ ReverbWA &= 0x3FFFF;
+ ReverbCur &= 0x3FFFF;
+ RvbResPos &= 0x3F;
+ for(unsigned lr = 0; lr < 2; lr++)
+ {
+  ReverbVol[lr] = (int32_t)stateClamp(ReverbVol[lr], -32768, 32767);
+  CDVol[lr] = (int32_t)stateClamp(CDVol[lr], -32768, 32767);
+  ExternVol[lr] = (int32_t)stateClamp(ExternVol[lr], -32768, 32767);
+ }
+ if(clock_divider <= 0 || clock_divider > 768)
+  clock_divider = 768;
+ if(IntermediateBufferPos > 4096)
+  IntermediateBufferPos = 4096;
+ STATE_BOOLS(&IRQAsserted, &irqLevel);
+}
+
 void spuState(struct SaveState* s) {
  spuSync();
  STATE(s, Voices);
@@ -2373,5 +2435,7 @@ void spuState(struct SaveState* s) {
  STATE(s, SPURAM);
  STATE(s, SR);
  STATE(s, irqLevel);
+ if(s->load && s->data)
+  spuLoaded();
  if(spuThread) spuThread->control = SPUControl;
 }

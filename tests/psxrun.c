@@ -525,14 +525,16 @@ int main(int argc, char** argv) {
 	}
 	int traceAt = getenv("PSXRUN_TRACE_AT") ? atoi(getenv("PSXRUN_TRACE_AT")) : -1;
 	// PSXRUN_SAVE=frame:file saves a state after that frame; PSXRUN_LOAD=file starts from one, at the
-	// frame after it; PSXRUN_RELOAD=1 saves and loads one after every frame; PSXRUN_REWIND=frame goes
-	// back to PSXRUN_SAVE's state after that frame, once
+	// frame after it; PSXRUN_RELOAD=1 saves and loads one after every frame (=2: and saves it again, to
+	// compare); PSXRUN_REWIND=frame goes back to PSXRUN_SAVE's state after that frame, once
 	const char* saveAt = getenv("PSXRUN_SAVE");
 	const char* reload = getenv("PSXRUN_RELOAD");
 	size_t stateSize = psxStateSize(p);
 	uint8_t* state = malloc(stateSize);
 	uint8_t* saved = malloc(stateSize);
 	int rewind = getenv("PSXRUN_REWIND") ? atoi(getenv("PSXRUN_REWIND")) : 0;
+	uint8_t* again = NULL;
+	int reloadChecked = 0, reloadDiffers = 0;
 	// PSXRUN_FASTBOOT=1: no BIOS intro
 	p->fastBoot = p->disc && getenv("PSXRUN_FASTBOOT") && strcmp(getenv("PSXRUN_FASTBOOT"), "0");
 	// PSX_PGXP=memory|cpu[,cache][,perspective][,culling]: PGXP for the GL renderer; PSXRUN_WIDE=q16: the
@@ -694,6 +696,15 @@ int main(int argc, char** argv) {
 			fprintf(stderr, "frame %d: the state didn't load\n", i);
 			return 1;
 		}
+		// PSXRUN_RELOAD=2: each state loaded is saved again, and must be the same
+		if (reload && !strcmp(reload, "2")) {
+			if (!again) again = malloc(stateSize);
+			if (!psxSaveState(p, again, stateSize)) return 1;
+			size_t at = 0;
+			while (at < stateSize && again[at] == state[at]) at++;
+			if (at < stateSize && !reloadDiffers++) fprintf(stderr, "frame %d: saved again, the state differs at byte %zu\n", i, at);
+			reloadChecked++;
+		}
 		const char* ram = getenv("PSXRUN_RAM");
 		int every = getenv("PSXRUN_RAM_EVERY") ? atoi(getenv("PSXRUN_RAM_EVERY")) : 0;
 		if (ram && every && i % every == 0) {
@@ -746,6 +757,7 @@ int main(int argc, char** argv) {
 			(unsigned long long) s[0], (unsigned long long) s[1], (unsigned long long) s[2], (unsigned long long) s[3], (unsigned long long) s[4], (unsigned long long) s[5]);
 	}
 	if (picsum) fprintf(stderr, "picsum %016llx\n", (unsigned long long) pictureSum);
+	if (reloadChecked) fprintf(stderr, "reload: %d of %d states saved again differ\n", reloadDiffers, reloadChecked);
 	countReport();
 	if (p->libcryptMissing) fprintf(stderr, "LibCrypt disc without its .sbi: the game fails its copy check\n");
 	fprintf(stderr, "%d frames in %.2f s (%.1f fps), %.2f s CPU, pc %08x\n", frames, secs, (from > first ? frames - from + 1 : frames) / secs, cpu, p->cpu.pc);

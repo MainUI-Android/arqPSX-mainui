@@ -281,6 +281,15 @@ void dmaRun(struct Psx* p) {
 	}
 }
 
+// After a state is put back (the cycle count already checked): a transfer's end and a list's next
+// node due within 2^40 cycles (every RAM address it reads or writes is masked as it goes).
+__attribute__((cold)) void dmaLoaded(struct Psx* p) {
+	struct Dma* d = &p->dma;
+	for (int i = 0; i < 7; i++) stateCycle(&d->doneAt[i], p->cycles, (int64_t) 1 << 40);
+	stateCycle(&d->listAt, p->cycles, (int64_t) 1 << 40);
+	STATE_BOOLS(&d->listActive, &d->listEnd);
+}
+
 static void maybeStart(struct Psx* p, int channel) {
 	struct Dma* d = &p->dma;
 	uint32_t chcr = d->chcr[channel];
