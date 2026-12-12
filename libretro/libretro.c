@@ -83,7 +83,7 @@ unsigned retro_api_version(void) {
 
 void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof *info);
-	info->library_version = "1.1";
+	info->library_version = "1.2";
 	info->need_fullpath = true;
 #ifdef ARQ_PSX_ARCHIVES
 	// The archives build takes .zip and .7z unopened, so a zipped .cue keeps its .bin (RetroArch
