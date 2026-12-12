@@ -45,6 +45,30 @@ static void cycle(unsigned replace) {
 	for (unsigned i = 0; i < 2; i++) CHECK(same(action(signals[i]), expected[i]), "unload restores only handlers owned by the core");
 	psxDestroy(p);
 }
+
+// A frontend (SDL in some builds) replaces both handlers after the game loaded: the next frame takes them
+// back, and unloading leaves the frontend's.
+static void reclaim(void) {
+	const int signals[2] = { SIGSEGV, SIGBUS };
+	struct Psx* p = psxCreate();
+	CHECK(p && p->jit, "create AArch64 JIT");
+	struct sigaction ours[2] = { action(SIGSEGV), action(SIGBUS) }, theirs[2];
+	for (unsigned i = 0; i < 2; i++) {
+		struct sigaction next = { 0 };
+		next.sa_sigaction = replacement;
+		next.sa_flags = SA_SIGINFO;
+		sigemptyset(&next.sa_mask);
+		CHECK(!sigaction(signals[i], &next, NULL), "frontend replaces the handler after load");
+		theirs[i] = action(signals[i]);
+	}
+	jitClaimFaults(p);
+	for (unsigned i = 0; i < 2; i++) CHECK(same(action(signals[i]), ours[i]), "the next frame takes the handler back");
+	jitClaimFaults(p);
+	for (unsigned i = 0; i < 2; i++) CHECK(same(action(signals[i]), ours[i]), "taking it back again changes nothing");
+	jitFree(p);
+	for (unsigned i = 0; i < 2; i++) CHECK(same(action(signals[i]), theirs[i]), "unload leaves the frontend's handler");
+	psxDestroy(p);
+}
 #endif
 
 int main(void) {
@@ -60,8 +84,10 @@ int main(void) {
 		cycle(replacementMask);
 		cycle(0);  // Reload must install both traps after either frontend replacement.
 	}
+	reclaim();
 	CHECK(!sigaction(SIGSEGV, &saved[0], NULL) && !sigaction(SIGBUS, &saved[1], NULL), "restore test process handlers");
-	puts("PASS: eight fastmem unload/reload cycles restore handlers and preserve independent frontend replacements");
+	puts("PASS: eight fastmem unload/reload cycles restore handlers and preserve independent frontend replacements;"
+	     " a handler replaced after load is taken back");
 	return 0;
 #else
 	fputs("SKIP: fastmem signal handlers are Linux AArch64 only\n", stderr);

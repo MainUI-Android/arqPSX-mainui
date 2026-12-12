@@ -385,6 +385,7 @@ void cpuJitWaitMuldiv(struct Psx* p);
 void cpuJitDivide(struct Psx* p, uint32_t s, uint32_t t, int sign);
 bool jitCreate(struct Psx* p);
 void jitFree(struct Psx* p);
+void jitClaimFaults(struct Psx* p);
 void jitFlush(struct Psx* p);
 // What the Fast mode's loop skipping has seen and the lines keepCached left in the cache, forgotten (a
 // state loaded, or saved while frames are run again from states; see jit.c)

@@ -7,7 +7,7 @@ set(APP_ACCENT Gray)
 set(APP_JAVA_PACKAGE org.arq_psx.app)
 set(APP_JAVA_CLASS Arq_psx)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
-set(APP_VERSION 1.2)
+set(APP_VERSION 1.2.1)
 set(APP_BUILD_OPTION ARQ_PSX_APP)
 set(APP_BUILD_TARGET arq_psx-app)
 # For the desktop: what it is, and the files it opens.

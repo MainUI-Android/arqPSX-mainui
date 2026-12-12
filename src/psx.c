@@ -184,6 +184,7 @@ void psxEvents(struct Psx* p) {
 
 void psxRunFrame(struct Psx* p) {
 	cheatApply(p);
+	jitClaimFaults(p);
 	p->gpu.frameDone = false;
 	p->frameStart = p->cycles;
 	gpuFrameStarts(p);

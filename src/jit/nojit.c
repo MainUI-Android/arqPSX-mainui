@@ -12,6 +12,10 @@ bool jitCreate(struct Psx* p) {
 void jitFree(struct Psx* p) {
 }
 
+void jitClaimFaults(struct Psx* p) {
+	(void) p;
+}
+
 void jitRamSize(struct Psx* p) {
 	(void) p;
 }

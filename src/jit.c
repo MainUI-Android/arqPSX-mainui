@@ -581,6 +581,29 @@ static void fastFree(struct Jit* j) {
 	j->faultSite = j->faultStub = NULL;
 }
 
+static struct sigaction fastAction(void) {
+	struct sigaction sa;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_sigaction = fastFault;
+	sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+	sigemptyset(&sa.sa_mask);
+	return sa;
+}
+
+// A frontend can set its own SIGSEGV or SIGBUS handler after the game has loaded (some SDL builds do
+// as RetroArch starts them), and it would then get the faults the recompiled code makes on purpose.
+// Each frame takes both back while they aren't ours, and passes whatever isn't ours to that handler.
+static void fastClaim(struct Jit* j) {
+	if (!faultInstalled || faultJit != j) return;
+	const int signals[2] = { SIGSEGV, SIGBUS };
+	for (int i = 0; i < 2; i++) {
+		struct sigaction now;
+		if (sigaction(signals[i], NULL, &now) || ((now.sa_flags & SA_SIGINFO) && now.sa_sigaction == fastFault)) continue;
+		struct sigaction sa = fastAction();
+		if (!sigaction(signals[i], &sa, NULL)) faultOld[i] = now;
+	}
+}
+
 static void fastCreate(struct Psx* p, struct Jit* j) {
 	if (p->memFd < 0) return;
 	uint8_t* m = mmap(NULL, FAST_CODE + FAST_SPACE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -599,11 +622,7 @@ static void fastCreate(struct Psx* p, struct Jit* j) {
 		return;
 	}
 	if (!faultInstalled) {
-		struct sigaction sa;
-		memset(&sa, 0, sizeof sa);
-		sa.sa_sigaction = fastFault;
-		sa.sa_flags = SA_SIGINFO | SA_NODEFER;
-		sigemptyset(&sa.sa_mask);
+		struct sigaction sa = fastAction();
 		if (!sigaction(SIGSEGV, &sa, &faultOld[0])) {
 			faultInstalled = !sigaction(SIGBUS, &sa, &faultOld[1]);
 			if (!faultInstalled) sigaction(SIGSEGV, &faultOld[0], NULL);
@@ -688,6 +707,14 @@ void jitFree(struct Psx* p) {
 	free(j->rounds);
 	free(j);
 	p->jit = NULL;
+}
+
+void jitClaimFaults(struct Psx* p) {
+#if FASTMEM
+	if (p->jit) fastClaim(p->jit);
+#else
+	(void) p;
+#endif
 }
 
 // Each block's times round start again from 0, an idle loop turned off is on again, and the loops last
