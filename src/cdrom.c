@@ -164,6 +164,8 @@ static uint8_t FilterChan;
 static uint8_t PendingCommand;
 static int PendingCommandPhase;
 static int32_t PendingCommandCounter;
+// The queued data or report response is waiting for the reply to the command written before it came.
+static bool AsyncHeld;
 static int32_t SPUCounter;
 static uint8_t Mode;
 static int DriveStatus;
@@ -171,6 +173,11 @@ static int StatusAfterSeek;
 static bool Forward;
 static bool Backward;
 static bool Muted;
+static bool AdpcmMuted;  // 1F801803.3 bit 0: CD-XA ADPCM silenced, CD-DA not
+// The file and channel CD-XA plays, taken from the first audio sector when Setmode's filter bit doesn't
+// give them; let go at that stream's end of file, a new filter, or a seek, play or read.
+static uint8_t XACurFile, XACurChan;
+static bool XACurSet;
 static int32_t PlayTrackMatch;
 static int32_t PSRCounter;
 static bool HoldLogicalPos;
@@ -204,6 +211,17 @@ static const CDC_CTEntry Commands[0x20];
 static void fifoFlush(void) { DMABuffer.read_pos = DMABuffer.write_pos = DMABuffer.in_count = 0; }
 static uint8_t fifoReadByte(void) { uint8_t v = DMABuffer.data[DMABuffer.read_pos]; DMABuffer.read_pos = (DMABuffer.read_pos + 1) & 4095; DMABuffer.in_count--; return v; }
 static void fifoWriteByte(uint8_t v) { DMABuffer.data[DMABuffer.write_pos] = v; DMABuffer.write_pos = (DMABuffer.write_pos + 1) & 4095; DMABuffer.in_count++; }
+// The sector's part the mode asks for into the buffer the CPU reads; its size.
+static uint32_t sectorToBuffer(const uint8_t* buf) {
+	int32_t offs = (Mode & 0x20) ? 0 : 12;
+	int32_t size = (Mode & 0x20) ? 2340 : 2048;
+	if (Mode & 0x10) {
+		offs = 12;
+		size = 2328;
+	}
+	memcpy(SB, buf + 12 + offs, size);
+	return size;
+}
 static void fifoWrite(const uint8_t* p, uint32_t n) { for (uint32_t i = 0; i < n; i++) fifoWriteByte(p[i]); }
 static inline void clamp(int32_t* v, int32_t lo, int32_t hi) { if (*v < lo) *v = lo; if (*v > hi) *v = hi; }
 static inline int16_t de16lsb(const uint8_t* p) { return (int16_t) (p[0] | p[1] << 8); }
@@ -431,6 +449,8 @@ void CDC_SoftReset(void)
  Forward = false;
  Backward = false;
  Muted = false;
+ AdpcmMuted = false;
+ XACurSet = false;
 
  PlayTrackMatch = 0;
 
@@ -675,6 +695,12 @@ void CDC_GetCDAudio(int32_t samples[2])
   }
  }
 
+ if(AdpcmMuted && freq != 7 && freq != 14)
+ {
+  samples[0] = 0;
+  samples[1] = 0;
+ }
+
  //
  // Algorithmically, volume is applied after resampling for CD-XA ADPCM playback, per PS1 tests(though when "mute" is applied wasn't tested).
  //
@@ -744,11 +770,28 @@ static bool XA_Test(const uint8_t *sdata)
  if((Mode & MODE_SF) && (sh->file != FilterFile || sh->channel != FilterChan))
   return false;
 
+ if(!XACurSet)
+ {
+  // Channel 255 carries junk audio on some discs; it isn't taken up unless the filter asks for it.
+  if(sh->channel == 0xFF && (!(Mode & MODE_SF) || FilterChan != 0xFF))
+   return false;
+  XACurFile = sh->file;
+  XACurChan = sh->channel;
+  XACurSet = true;
+ }
+ else if(sh->file != XACurFile || sh->channel != XACurChan)
+  return false;
+
+ // (the end of the file lets go, and the next audio sector's file plays)
+ if(sh->submode & XA_SUBMODE_EOF)
+  XACurSet = false;
+
  return true;
 }
 
 static void ClearAudioBuffers(void)
 {
+ XACurSet = false;
  memset(&AudioBuffer, 0, sizeof(AudioBuffer));
  memset(xa_previous, 0, sizeof(xa_previous));
 
@@ -884,21 +927,39 @@ static void ClearAIP(void)
 {
  AsyncResultsPendingCount = 0;
  AsyncIRQPending = 0;
+ AsyncHeld = false;
 }
 
+// A command written whose first response hasn't come yet.
+static bool CommandAwaitsAck(void)
+{
+ return PendingCommandCounter > 0 && PendingCommandPhase < 2;
+}
+
+static void DeliverAIP(void)
+{
+ BeginResults();
+
+ for(unsigned i = 0; i < AsyncResultsPendingCount; i++)
+  WriteResult(AsyncResultsPending[i]);
+
+ WriteIRQ(AsyncIRQPending);
+
+ ClearAIP();
+}
+
+// A data or report response that comes while a command awaits its first response waits for that
+// response, and only that one: a game polling with GetlocL/GetlocP during a read takes the next response
+// for its command's. Once that command has its response, or another command is written, the queued one
+// goes out as soon as the previous interrupt is acknowledged and the receive delay has run, even with a
+// later command waiting; a game sending command after command (GetStat over and over while it waits for
+// the first sector) would otherwise never get it.
 static void CheckAIP(void)
 {
- if(AsyncIRQPending && CDCReadyReceiveCounter <= 0)
- {
-  BeginResults();
-
-  for(unsigned i = 0; i < AsyncResultsPendingCount; i++)
-   WriteResult(AsyncResultsPending[i]);
-
-  WriteIRQ(AsyncIRQPending);
-
-  ClearAIP();
- }
+ if(AsyncHeld && !CommandAwaitsAck())
+  AsyncHeld = false;
+ if(AsyncIRQPending && CDCReadyReceiveCounter <= 0 && !AsyncHeld)
+  DeliverAIP();
 }
 
 static void SetAIP_Buf(unsigned irq, unsigned result_count, uint8_t *r)
@@ -915,6 +976,7 @@ static void SetAIP_Buf(unsigned irq, unsigned result_count, uint8_t *r)
   AsyncResultsPending[i] = r[i];
 
  AsyncIRQPending = irq;
+ AsyncHeld = CommandAwaitsAck();
 
  CheckAIP();
 }
@@ -1111,6 +1173,12 @@ static void HandlePlayRead(void)
    {
     if((Mode & MODE_STRSND) && (buf[12 + 3] == 0x2) && ((buf[12 + 6] & 0x64) == 0x64))
     {
+     // An audio sector raises no IRQ, but it still passes through the drive's buffer: a read of
+     // the buffer the game starts without a sector due gets the latest one, as PCSX ReARMed's does,
+     // not the last data sector from before the stream (some games time their text to the voice by it).
+     if(!SB_In)
+      sectorToBuffer(buf);
+
      if(XA_Test(buf))
      {
       if(AudioBuffer.ReadPos < AudioBuffer.Size)
@@ -1126,19 +1194,7 @@ static void HandlePlayRead(void)
     else
     {
      // maybe if(!(Mode & 0x30)) too?
-
-
-     int32_t offs = (Mode & 0x20) ? 0 : 12;
-     int32_t size = (Mode & 0x20) ? 2340 : 2048;
-
-     if(Mode & 0x10)
-     {
-      offs = 12;
-      size = 2328;
-     }
-
-     memcpy(SB, buf + 12 + offs, size);
-     SB_In = size;
+     SB_In = sectorToBuffer(buf);
      SetAIP1(CDCIRQ_DATA_READY, MakeStatus(false));
      if (P->logCd) fprintf(stderr, "cd sector %d frame %u mode %02x at %lld\n", CurSector, P->frames, Mode, (long long) (P->cycles - P->frameStart));
     }
@@ -1491,6 +1547,8 @@ void CDC_Write(const int64_t timestamp, uint32_t A, uint8_t V)
 		 
 		}
 
+		// A new command lets go of a response held for the one before (see CheckAIP).
+		AsyncHeld = false;
          	PendingCommandCounter = 10500 + PSX_GetRandU32(0, 3000) + 1815;
 	 	PendingCommand = V;
 		if (P->logCd) fprintf(stderr, "cd cmd %02x args %d frame %u ts %lld\n", V, ArgsWP, P->frames, (long long) timestamp);
@@ -1597,6 +1655,7 @@ void CDC_Write(const int64_t timestamp, uint32_t A, uint8_t V)
 		break;
 
 	 case 0x0B:
+		AdpcmMuted = V & 1;
 		if(V & 0x20)
 		{
 		 memcpy(DecodeVolume, Pending_DecodeVolume, sizeof(DecodeVolume));
@@ -2184,6 +2243,7 @@ static int32_t Command_Setfilter(const int arg_count, const uint8_t *args)
 {
  FilterFile = args[0];
  FilterChan = args[1];
+ XACurSet = false;
 
  WriteResult(MakeStatus(false));
  WriteIRQ(CDCIRQ_ACKNOWLEDGE);
@@ -2802,6 +2862,27 @@ static __attribute__((cold)) void cdromLoaded(void)
 
  lastts = stateClamp(lastts, P->cycles - far, P->cycles);
  STATE_BOOLS(&DiscChanged, &SubQChecksumOK, &HeaderBufValid, &Forward, &Backward, &Muted, &HoldLogicalPos, &CommandLoc_Dirty, &irqLevel);
+}
+
+// What versions 2 and 3 of the state added; an older state leaves them as at power-on.
+void cdromState2(struct SaveState* s) {
+ if (s->version == 1) {
+  if (s->load && s->data) {
+   AdpcmMuted = false;
+   XACurSet = false;
+   AsyncHeld = false;
+  }
+  return;
+ }
+ STATE(s, AdpcmMuted);
+ STATE(s, XACurFile);
+ STATE(s, XACurChan);
+ STATE(s, XACurSet);
+ if (s->version == 2) {
+  if (s->load && s->data) AsyncHeld = false;
+ } else
+  STATE(s, AsyncHeld);
+ if (s->load && s->data) STATE_BOOLS(&AdpcmMuted, &XACurSet, &AsyncHeld);
 }
 
 void cdromState(struct SaveState* s) {

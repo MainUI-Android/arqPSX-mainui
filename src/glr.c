@@ -1005,17 +1005,19 @@ void glrCopy(struct Glr* r, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int3
 	if (glrLogFile) fprintf(glrLogFile, "copy %d,%d -> %d,%d %dx%d\n", sx, sy, dx, dy, w, h);
 	r->stats[GLR_COPIES]++;
 	// The GPU copies a line at a time from the top, 128 pixels at a time, reading each 128 before writing
-	// them. Where the rectangles overlap, a line reads what earlier lines wrote, or, on the same lines,
-	// what the previous 128 pixels wrote. So the copy is done in parts in that order, each reading the
-	// sample copy as the earlier parts left it. Copying down, the parts are bands as tall as the distance
-	// from a source line to where it goes. Copying right along the same lines, they're 128 columns wide.
-	// Copying up or left, a line never reads anything the copy has written yet, so it's one part.
+	// them. Where the rectangles overlap, a line reads what earlier lines wrote. So the copy is done in
+	// parts in that order, each reading the sample copy as the earlier parts left it. Copying down, the
+	// parts are bands as tall as the distance from a source line to where it goes. Copying right along
+	// the same lines, the console goes from right to left, so nothing is read after it's written: one
+	// part, unless the copy wraps past the right edge first (then left to right, 128 columns at a time,
+	// as the software renderer does). Copying up or left, a line never reads anything the copy has
+	// written yet, so it's one part.
 	int32_t lag = (dy - sy) & 511, shift = (dx - sx) & 1023;
 	bool columns = w >= 1024 || shift < w || shift > 1024 - w;
 	int32_t band = h, step = w;
 	if (columns && lag > 0 && lag < h) {
 		band = lag;
-	} else if (lag == 0 && shift > 0 && shift < w) {
+	} else if (lag == 0 && shift > 0 && shift < w && !(sx < dx && dx < sx + w)) {
 		step = 128;
 	}
 	for (int32_t y = 0; y < h; y += band) {

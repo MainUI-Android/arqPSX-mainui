@@ -6,6 +6,25 @@
 // The three root counters. Counting, matching and the sync modes follow Mednafen's timer.c
 // (Copyright (C) 2011-2016 Mednafen Team, GPL-2.0-or-later).
 
+// Timer 2 stands still in sync modes 0 and 3 (with sync on); in 1 and 2 it runs as with sync off.
+static inline bool stopped2(uint32_t mode) {
+	return (mode & 1) && ((mode & 6) == 0 || (mode & 6) == 6);
+}
+
+// A timer's IRQ: bit 10 of its mode is the line, low while it asks. Pulsed (bit 7 off), it drops for a
+// moment and is back high when read; toggled (bit 7 on), it flips at each event, and the IRQ comes
+// as it goes low: every other event.
+static void raise(struct Psx* p, int i) {
+	struct Timer* t = &p->timer[i];
+	if (t->mode & 0x80) {
+		t->mode ^= 0x400;
+		if (t->mode & 0x400) return;
+	} else {
+		t->mode |= 0x400;
+	}
+	psxIrq(p, IRQ_TIMER0 + i);
+}
+
 static bool match(struct Psx* p, int i) {
 	struct Timer* t = &p->timer[i];
 	bool exact = false;
@@ -16,7 +35,7 @@ static bool match(struct Psx* p, int i) {
 	if ((t->mode & 0x10) && !t->irqDone) {
 		exact = t->counter == 0 || t->counter == t->target;
 		t->irqDone = true;
-		psxIrq(p, IRQ_TIMER0 + i);
+		raise(p, i);
 	}
 	return exact;
 }
@@ -29,7 +48,7 @@ static bool overflow(struct Psx* p, int i) {
 	if ((t->mode & 0x20) && !t->irqDone) {
 		exact = t->counter == 0;
 		t->irqDone = true;
-		psxIrq(p, IRQ_TIMER0 + i);
+		raise(p, i);
 	}
 	return exact;
 }
@@ -46,7 +65,7 @@ static void clock(struct Psx* p, int i, uint32_t clocks) {
 		if (t->mode & 0x200) {
 			clocks = d8;
 		}
-		if (t->mode & 1) {
+		if (stopped2(t->mode)) {
 			clocks = 0;
 		}
 	}
@@ -82,7 +101,7 @@ static int64_t nextEvent(struct Psx* p) {
 			next = 1;
 			continue;
 		}
-		if ((i < 2 && (t->mode & 0x100)) || t->counting <= 0 || (i == 2 && (t->mode & 1))) {
+		if ((i < 2 && (t->mode & 0x100)) || t->counting <= 0 || (i == 2 && stopped2(t->mode))) {
 			continue;
 		}
 		uint32_t target = (t->mode & 0x18) && t->counter < t->target ? t->target : 0x10000;
@@ -104,7 +123,7 @@ static int64_t dueIn(struct Psx* p) {
 	for (int i = 0; i < 3; i++) {
 		struct Timer* t = &p->timer[i];
 		if ((t->mode & 8) && t->target == 0) return 0;
-		if ((i < 2 && (t->mode & 0x100)) || t->counting <= 0 || (i == 2 && (t->mode & 1))) continue;
+		if ((i < 2 && (t->mode & 0x100)) || t->counting <= 0 || (i == 2 && stopped2(t->mode))) continue;
 		int64_t clocks = (t->counter < t->target ? t->target : 0x10000) - t->counter;
 		if (i == 2 && (t->mode & 0x200)) clocks = clocks * 8 - t->div8;
 		if (clocks < due) due = clocks;
@@ -135,7 +154,7 @@ void timersRun(struct Psx* p) {
 				uint32_t d8 = t->div8 >> 3;
 				t->div8 &= 7;
 				if (t->mode & 0x200) clocks = d8;
-				if (t->mode & 1) clocks = 0;
+				if (stopped2(t->mode)) clocks = 0;
 			}
 			if (clocks) {
 				t->counter += clocks;
@@ -270,7 +289,8 @@ void timerWrite(struct Psx* p, uint32_t address, uint32_t value) {
 		t->counter = value & 0xFFFF;
 		break;
 	case 4:
-		t->mode = (value & 0x3FF) | (t->mode & 0x1C00);
+		// (a mode write puts the IRQ line back high)
+		t->mode = (value & 0x3FF) | (t->mode & 0x1800) | 0x400;
 		t->irqDone = false;
 		t->counter = 0;
 		t->counting = 1;

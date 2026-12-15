@@ -307,6 +307,7 @@ struct SaveState {
 	uint8_t* data;
 	size_t pos;
 	bool load;
+	uint32_t version;  // the layout's: 0 the current one, else an older one being loaded
 };
 
 static inline void stateBytes(struct SaveState* s, void* v, size_t n) {
@@ -360,6 +361,7 @@ void psxSchedule(struct Psx* p, int64_t at);
 void psxIrq(struct Psx* p, int irq);
 bool psxLoadExe(struct Psx* p, const uint8_t* data, size_t size);
 size_t psxStateSize(struct Psx* p);
+size_t psxStateSizeAt(struct Psx* p, const void* data, size_t size);
 bool psxSaveState(struct Psx* p, void* data, size_t size);
 bool psxLoadState(struct Psx* p, const void* data, size_t size);
 
@@ -532,6 +534,7 @@ void cdromRun(struct Psx* p);
 void cdromPlayback(uint8_t* status,uint8_t* track,int* sector);
 void cdromSetDisc(struct Psx* p, struct Disc* disc, bool trayOpen);
 void cdromState(struct SaveState* s);
+void cdromState2(struct SaveState* s);
 
 // mdec.c
 uint32_t mdecRead(struct Psx* p, uint32_t address);

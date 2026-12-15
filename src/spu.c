@@ -213,6 +213,16 @@ static uint32_t QuietVoices;  // the Fast mode: silent, released voices, left al
 static uint32_t QuietZeroed;  // the quiet voices whose PreLRSample is 0 already
 static uint32_t VoiceOff;
 static uint32_t BlockEnd;
+
+// The Fast mode leaves a voice alone once nothing it does can be seen: released to silence, not about to
+// start, and its ENDX bit already set. A silent voice still walks its sample and sets ENDX at each end
+// block, looping or not, and a game may wait for that bit (an FMV hangs forever if it never comes); once
+// set, the bit only clears at key-on or a write, and either wakes the voice. A voice is checked when
+// it's keyed on or off and when it reaches an end block.
+static bool quietable(const SPU_Voice* v, unsigned n)
+{
+ return P->mode == MODE_FAST && !(int16_t)v->ADSR.EnvLevel && v->ADSR.Phase == ADSR_RELEASE && !v->DecodePlayDelay && (BlockEnd >> n & 1);
+}
 static uint32_t CWA;
 static uint16_t AuxRegs[0x10];
 static int16_t RDSB[2][128];
@@ -853,6 +863,10 @@ static void RunDecoder(SPU_Voice *voice)
      voice->ADSR.EnvLevel = 0;
     }
    }
+
+   // (its ENDX bit set, a silent voice has nothing more to show)
+   if(quietable(voice, voice - Voices))
+    QuietVoices |= 1U << (voice - Voices);
   }
  }
 
@@ -1570,7 +1584,7 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
     voice->ADSR.EnvLevel = 0;
    }
 
-   if(P->mode == MODE_FAST && !(int16_t)voice->ADSR.EnvLevel && voice->ADSR.Phase == ADSR_RELEASE)
+   if(quietable(voice, voice_num))
     QuietVoices |= 1U << voice_num;
    else
     QuietVoices &= ~(1U << voice_num);
@@ -1849,10 +1863,12 @@ void SPU_Write(int64_t timestamp, uint32_t A, uint16_t V)
 
    case 0x1C: BlockEnd &= 0xFFFF0000;
 	      BlockEnd |= V << 0;
+	      QuietVoices &= BlockEnd;
 	      break;
 
    case 0x1E: BlockEnd &= 0x0000FFFF;
 	      BlockEnd |= V << 16;
+	      QuietVoices &= BlockEnd;
 	      break;
 
    case 0x22: ReverbWA = (V << 2) & 0x3FFFF;
@@ -2275,6 +2291,7 @@ void spuReset(struct Psx* p) {
  SPU_Power();
  for(int i = 0; i < 24; i++)
  {
+  // (at power-on no voice has a sample to walk yet: each starts parked, until it's keyed on or written)
   if(p->mode == MODE_FAST && !(int16_t)Voices[i].ADSR.EnvLevel && Voices[i].ADSR.Phase == ADSR_RELEASE)
    QuietVoices |= 1U << i;
  }

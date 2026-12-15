@@ -1295,14 +1295,20 @@ static void commandCopy(struct Gpu* g, const uint32_t* cb) {
 		glrCopy(g->glr, sx, sy, dx, dy, w, h, g->maskSet != 0, g->maskEval != 0);
 		return;
 	}
+	// A copy to the right within the same rows goes from right to left on the console, so the
+	// pixels it moves come out whole instead of smeared; rows still go from top to bottom. (Each
+	// 128-pixel run is read whole before it is written, so running the runs backwards is enough.)
+	bool back = sy == dy && sx < dx && dx < sx + w;
 	if (g->hiresPass) {
 		// (by the first drawing thread: it reads rows the others write)
 		if (g->hiresPart) return;
 		int32_t s = g->hiresScale, width = 1024 * s;
+		int32_t last = (w - 1) / 128 * 128 * s;
 		for (int32_t y = 0; y < h * s; y++) {
 			const uint16_t* from = &HIRES(g, 0, ((sy * s + y) % (512 * s)));
 			uint16_t* to = &HIRES(g, 0, ((dy * s + y) % (512 * s)));
-			for (int32_t x = 0; x < w * s; x += 128 * s) {
+			for (int32_t k = 0; k < w * s; k += 128 * s) {
+				int32_t x = back ? last - k : k;
 				int32_t n = w * s - x < 128 * s ? w * s - x : 128 * s;
 				uint16_t tmp[128 * 4];
 				for (int32_t i = 0; i < n; i++) tmp[i] = from[(sx * s + x + i) % width];
@@ -1316,8 +1322,10 @@ static void commandCopy(struct Gpu* g, const uint32_t* cb) {
 	}
 	invalidateTexCache(g);
 	g->drawTime -= w * h * 2;
+	int32_t last = (w - 1) / 128 * 128;
 	for (int32_t y = 0; y < h && g->drawPixels && g->drawParity != 1 && !g->hiresPart; y++) {
-		for (int32_t x = 0; x < w; x += 128) {
+		for (int32_t k = 0; k < w; k += 128) {
+			int32_t x = back ? last - k : k;
 			int32_t n = w - x < 128 ? w - x : 128;
 			uint16_t tmp[128];
 			for (int32_t i = 0; i < n; i++) tmp[i] = VRAM(g, x + i + sx, y + sy);

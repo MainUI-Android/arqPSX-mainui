@@ -132,6 +132,7 @@ void psxReset(struct Psx* p) {
 	memset(&p->dma, 0, sizeof p->dma);
 	p->dma.dpcr = 0x07654321;
 	memset(p->timer, 0, sizeof p->timer);
+	for (int i = 0; i < 3; i++) p->timer[i].mode = 0x400;  // (the IRQ line high: none asked)
 	p->timersAt = p->cycles;
 	p->timersDue = 0;
 	gpuReset(p);
@@ -225,8 +226,10 @@ bool psxLoadExe(struct Psx* p, const uint8_t* data, size_t size) {
 	return true;
 }
 
-// A save state: "APSX", the version, then each part's state.
-enum { STATE_VERSION = 1 };
+// A save state: "APSX", the version, then each part's state. Version 2 adds the CD's audio lock and
+// mute at the end, version 3 whether the CD's queued response waits for a command's; older states
+// still load, with what they lack as at power-on.
+enum { STATE_VERSION = 3 };
 
 // Loading keeps the recompiled code that still holds: the instruction cache's lines the state changes
 // count as changed, and code from RAM it changes goes.
@@ -329,6 +332,8 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	STATE(s, p->iMask);
 	STATE(s, p->dma);
 	STATE(s, p->timer);
+	// (version 1 kept bit 10, the timers' IRQ lines, low: they go back high, none asked)
+	if (s->load && s->data && s->version == 1) for (int i = 0; i < 3; i++) p->timer[i].mode |= 0x400;
 	STATE(s, p->timersAt);
 	p->timersDue = 0;
 	STATE(s, p->vblank);
@@ -374,27 +379,40 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	spuState(s);
 	cdromState(s);
 	mdecState(p, s);
+	cdromState2(s);
 }
 
-size_t psxStateSize(struct Psx* p) {
-	struct SaveState s = { NULL, 0, false };
+static size_t stateSizeOf(struct Psx* p, uint32_t version) {
+	struct SaveState s = { NULL, 0, false, version == STATE_VERSION ? 0 : version };
 	psxState(p, &s);
 	return s.pos;
 }
 
+size_t psxStateSize(struct Psx* p) {
+	return stateSizeOf(p, STATE_VERSION);
+}
+
+// The size of the state at data, by the version it says (0: not a state this core loads).
+size_t psxStateSizeAt(struct Psx* p, const void* data, size_t size) {
+	uint32_t version;
+	if (size < 8 || memcmp(data, "APSX", 4)) return 0;
+	memcpy(&version, (const uint8_t*) data + 4, 4);
+	if (version < 1 || version > STATE_VERSION) return 0;
+	return stateSizeOf(p, version);
+}
+
 bool psxSaveState(struct Psx* p, void* data, size_t size) {
 	if (size < psxStateSize(p)) return false;
-	struct SaveState s = { data, 0, false };
+	struct SaveState s = { data, 0, false, 0 };
 	psxState(p, &s);
 	return true;
 }
 
 bool psxLoadState(struct Psx* p, const void* data, size_t size) {
 	uint32_t version;
-	if (size != psxStateSize(p) || memcmp(data, "APSX", 4)) return false;
+	if (size != psxStateSizeAt(p, data, size)) return false;
 	memcpy(&version, (const uint8_t*) data + 4, 4);
-	if (version != STATE_VERSION) return false;
-	struct SaveState s = { (uint8_t*) data, 0, true };
+	struct SaveState s = { (uint8_t*) data, 0, true, version == STATE_VERSION ? 0 : version };
 	psxState(p, &s);
 	return true;
 }

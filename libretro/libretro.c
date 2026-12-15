@@ -359,6 +359,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		{ { "100%", NULL }, { "105%", NULL }, { "110%", NULL }, { "115%", NULL }, { "120%", NULL }, { "125%", NULL }, { "130%", NULL },
 		  { "140%", NULL }, { "150%", NULL }, { NULL, NULL } },
 		"100%" },
+	{ "arq_psx_negcon_response", "NeGcon Twist Response", NULL,
+		"How the left stick's travel becomes the NeGcon's twist. Quadratic and Cubic make small movements finer, for games that feel twitchy on a stick.",
+		NULL, "input", { { "Linear", NULL }, { "Quadratic", NULL }, { "Cubic", NULL }, { NULL, NULL } }, "Linear" },
 	{ "arq_psx_analog_dpad", "Left Stick as D-Pad", NULL, "On the digital pad, or a DualShock in digital mode.", NULL, "input", OFF_ON, "Off" },
 	{ "arq_psx_control_swap", "Control Swap", NULL, "D-Pad / Left Stick: the D-pad moves the left stick all the way, and the left stick presses the D-pad.",
 		NULL, "input", { { "Off", NULL }, { "D-Pad / Left Stick", NULL }, { NULL, NULL } }, "Off" },
@@ -1460,9 +1463,9 @@ static uint16_t readPad(unsigned port) {
 	return buttons;
 }
 
-// A stick's axis from the frontend (-32768 to 32767) as the DualShock gives it (0-255): within the
-// deadzone centred, beyond it scaled to the full travel and by the sensitivity.
-static uint8_t axisByte(int32_t v) {
+// A stick's axis from the frontend (-32768 to 32767) within the deadzone centred, beyond it scaled to
+// the full travel and by the sensitivity.
+static int32_t axisScaled(int32_t v) {
 	const char* dz = optionValue(environ_cb, "arq_psx_deadzone");
 	const char* sens = optionValue(environ_cb, "arq_psx_sensitivity");
 	int32_t dead = dz ? atoi(dz) * 32767 / 100 : 0, scale = sens ? atoi(sens) : 100;
@@ -1472,7 +1475,16 @@ static uint8_t axisByte(int32_t v) {
 		if (m > 32767) m = 32767;
 		v = v < 0 ? -m : m;
 	}
+	return v;
+}
+
+// That axis as the DualShock gives it (0-255).
+static uint8_t toAxisByte(int32_t v) {
 	return (uint8_t) (((v + 32768) * 255 + 32767) / 65535);
+}
+
+static uint8_t axisByte(int32_t v) {
+	return toAxisByte(axisScaled(v));
 }
 
 static uint8_t padAxis(unsigned port, unsigned stick, unsigned axis) {
@@ -1533,11 +1545,24 @@ static uint8_t analogButton(unsigned port, unsigned trigger, unsigned button) {
 	return (uint8_t) (v * 255 / 32767);
 }
 
+// NeGcon Twist Response: the stick's travel squared or cubed (keeping its sign), so the twist moves less
+// for small movements and still reaches the full lock at the stick's edge.
+static int32_t twistCurve(int32_t v) {
+	const char* r = optionValue(environ_cb, "arq_psx_negcon_response");
+	int power = r && !strcmp(r, "Quadratic") ? 2 : r && !strcmp(r, "Cubic") ? 3 : 1;
+	if (power == 1) return v;
+	int64_t m = v < 0 ? -(int64_t) v : v;
+	if (m > 32767) m = 32767;
+	int64_t c = power == 2 ? m * m / 32767 : m * m * m / ((int64_t) 32767 * 32767);
+	return (int32_t) (v < 0 ? -c : c);
+}
+
 // A NeGcon on a RetroPad: the left stick twists it, Cross (or R2) is I, Square (or L2) II, L1 its L;
 // Circle A, Triangle B, R1 its R.
 static void readNegcon(unsigned port, struct Pad* d) {
 	d->buttons &= 0x38F8;
-	d->twist = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+	d->twist = toAxisByte(twistCurve(axisScaled(input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+		RETRO_DEVICE_ID_ANALOG_X))));
 	d->analog[0] = analogButton(port, RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_ID_JOYPAD_B);
 	d->analog[1] = analogButton(port, RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_Y);
 	d->analog[2] = input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L) ? 255 : 0;
@@ -1840,8 +1865,9 @@ bool retro_serialize(void* data, size_t size) {
 bool retro_unserialize(const void* data, size_t size) {
 	noteNetplay();
 	if (!psx) return false;
-	// (an older state, without the hotkey's, loads with Start let go)
-	size_t at = psxStateSize(psx);
+	// (an older state, without the hotkey's, loads with Start let go; one of an older layout, by its own size)
+	size_t at = psxStateSizeAt(psx, data, size);
+	if (!at) return false;
 	struct HotkeyState h = { 0, 0, 0, 0, { 0, 0 } };
 	if (size == at + sizeof h) memcpy(&h, (const uint8_t*) data + at, sizeof h);
 	else if (size != at) return false;
