@@ -69,8 +69,9 @@ struct Jit {
 	uint8_t* dispatch;  // on to the block at cpu.pc, or out
 	uint8_t* dispatchPc;  // the same with cpu.pc in the first argument register (AArch64)
 	// Cache lines whose code a store replaced right after it ran: the instruction cache still has the
-	// old code (it's put there), and the interpreter runs everything, its cache as the CPU's, until none
-	// of them is cached any more (or ten seconds are up)
+	// old code (it's put there), and until none of them is cached any more (or ten seconds are up) the
+	// blocks run one at a time, each taking its lines' places in the cache, and the interpreter runs
+	// code a line still holds the old words of
 	uint32_t staleLine[256];
 	int64_t staleUntil, staleCheck;
 	size_t hot, cold, chunkEnd;  // the chunk Fast blocks go to (SPLIT_COLD): its hot and cold parts' next code, its end

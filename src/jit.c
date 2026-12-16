@@ -411,6 +411,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 static uint8_t* enterAt(struct Psx* p, struct Jit* j, uint32_t pc);
 static void retire(struct Psx* p, struct Jit* j, struct Block* b);
 static bool staleCached(struct Psx* p, struct Jit* j);
+static bool touchStale(struct Psx* p, struct Jit* j, uint32_t pc, uint32_t end);
 
 // The dispatcher's way into a block whose first line changed: see enterAt.
 uint8_t* jitEnterMiss(struct Psx* p, uint32_t pc) {
@@ -719,7 +720,7 @@ void jitClaimFaults(struct Psx* p) {
 
 // Each block's times round start again from 0, an idle loop turned off is on again, and the loops last
 // seen going round are forgotten, as are where the last run stopped in a block (it starts from a block of
-// its own) and the lines keepCached left in the cache (the recompiled code runs again): what follows
+// its own) and the lines keepCached left in the cache (the blocks run linked again): what follows
 // depends only on the state.
 void jitForgetLoops(struct Psx* p) {
 	struct Jit* j = p->jit;
@@ -765,15 +766,20 @@ bool jitRun(struct Psx* p, int64_t until) {
 	}
 	uint32_t pc = c->pc;
 	// (and while the caches are isolated, for which the blocks' stores don't look)
-	if (p->watch || p->pcRing || !(c->biu & 0x800) || (c->sr & 0x10000) || !(fetchable(pc) || romUncached(pc)) || special(p, pc) ||
-	    (j->staleUntil && staleCached(p, j))) {
+	if (p->watch || p->pcRing || !(c->biu & 0x800) || (c->sr & 0x10000) || !(fetchable(pc) || romUncached(pc)) || special(p, pc)) {
 		return false;
 	}
+	// While replaced code may still be cached, a block at a time (see touchStale)
+	bool stepping = j->staleUntil && staleCached(p, j);
 	struct Block* r = j->resumeBlock;
 	j->resumeBlock = NULL;
 	// (its line's check comes after the limit's, so the line still has to be as compiled)
 	if (r && pc == r->pc + 4 * (uint32_t) j->resumeIndex && c->icacheChanges == j->resumeChanges &&
 	    lineCurrent(c, r, (pc >> 4) - (r->pc >> 4))) {
+		if (stepping) {
+			if (!touchStale(p, j, pc, r->pc + 4 * (uint32_t) r->count)) return false;
+			until = p->cycles + 1;
+		}
 		j->stats[0]++;
 		j->enter(p, until, r->body[CAREFUL] + r->at[CAREFUL][j->resumeIndex]);
 		return true;
@@ -787,6 +793,10 @@ bool jitRun(struct Psx* p, int64_t until) {
 		if (old && old->pc != pc && old->fast && !old->dead && *slot == old) retire(p, j, old);
 		*slot = b;
 		j->stats[2]++;
+	}
+	if (stepping) {
+		if (!touchStale(p, j, pc, b->pc + 4 * (uint32_t) b->count)) return false;
+		until = p->cycles + 1;
 	}
 	j->stats[0]++;
 	if (b->checked == c->icacheChanges || lineCurrent(c, b, 0)) {
@@ -845,7 +855,9 @@ static void retire(struct Psx* p, struct Jit* j, struct Block* b) {
 
 // A store replaced code of a Fast block that ran just now: the instruction cache holds its lines as
 // they were (the CPU goes on running them until something else takes their place or the cache is
-// flushed), and the recompiled code stops at once for the interpreter.
+// flushed), and the recompiled code stops at once: until none of those lines is cached it runs a block
+// at a time, each block's fetches taking their lines' places in the cache (touchStale), and the
+// interpreter runs code from a line that's still cached, as the CPU would.
 static void keepCached(struct Psx* p, struct Jit* j, struct Block* b) {
 	struct Cpu* c = &p->cpu;
 	uint32_t end = b->pc + 4 * (uint32_t) b->count;
@@ -879,6 +891,45 @@ static bool staleCached(struct Psx* p, struct Jit* j) {
 	}
 	j->staleUntil = 0;
 	return false;
+}
+
+// A block from pc to end is about to run while lines keepCached put in the cache may still be there:
+// false when one of them holds other code than the block's (the interpreter runs it, from the cache).
+// Otherwise its fetches fill those of its lines that would take a stale line's place, as the
+// interpreter's would, so the stale line is gone; the cache's other lines are left as they are (the
+// Fast and Balanced modes' blocks don't follow the cache), and so is the timing.
+static bool touchStale(struct Psx* p, struct Jit* j, uint32_t pc, uint32_t end) {
+	struct Cpu* c = &p->cpu;
+	if (pc >= 0xA0000000) return true;
+	for (uint32_t line = pc & ~15u; line < end; line += 16) {
+		unsigned i = (line >> 4) & 255;
+		uint32_t stale = j->staleLine[i];
+		if (!stale) continue;
+		if (cached(c, stale)) {
+			uint32_t phys = line & 0x1FFFFFFF;
+			const uint8_t* memory = phys < 0x800000 ? p->ram + (phys & p->ramMask) : p->bios + (phys & (BIOS_SIZE - 1));
+			int first = line == (pc & ~15u) ? (int) ((pc >> 2) & 3) : 0;
+			if (stale == line) {
+				// The block's own line: it runs as compiled when the words it fetches are cached as they are in
+				// memory (the store replaced others), and the line stays
+				int last = end - line >= 16 ? 4 : (int) ((end - line) >> 2);
+				for (int w = first; w < last; w++) {
+					uint32_t word;
+					memcpy(&word, memory + 4 * w, 4);
+					if (c->icache[i * 4 + (unsigned) w].tag != line + 4 * (uint32_t) w || c->icache[i * 4 + (unsigned) w].data != word) return false;
+				}
+				continue;
+			}
+			for (int w = 0; w < 4; w++) {
+				c->icache[i * 4 + (unsigned) w].tag = line | (uint32_t) w << 2 | (w < first ? 2 : 0);
+				if (w >= first) memcpy(&c->icache[i * 4 + (unsigned) w].data, memory + 4 * w, 4);
+			}
+			c->icacheGen[i]++;
+			c->icacheChanges++;
+		}
+		j->staleLine[i] = 0;
+	}
+	return true;
 }
 
 // The Fast mode: RAM at offset was written, and its piece of RAM holds recompiled code. The blocks
