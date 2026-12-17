@@ -4,6 +4,10 @@
  *
  * The GPU, ported to C from Mednafen's PS1 module (gpu.cpp, gpu_common.inc, gpu_polygon.cpp,
  * gpu_sprite.cpp, gpu_line.cpp; Copyright (C) 2011-2017 Mednafen Team, GPL-2.0-or-later). */
+// (for sched_getaffinity)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -1493,6 +1497,28 @@ static inline void relax(void) {
 #endif
 }
 
+// A wait for another thread: spun while that thread is likely running, then each turn handed to the
+// system, so a thread waited for on the same core gets it. Spinning alone, the emulation and two
+// drawing threads on two cores waited out a scheduler time slice at each job: frames of 17 s.
+static inline void relaxFor(int* spins) {
+	if (++*spins < 1024) {
+		relax();
+	} else {
+		sched_yield();
+	}
+}
+
+// The cores this process may run on, as Auto's second drawing thread wants one of its own beside the
+// emulation's.
+static int usableCores(void) {
+#if defined(__linux__) && defined(CPU_COUNT)
+	cpu_set_t set;
+	if (sched_getaffinity(0, sizeof set, &set) == 0) return CPU_COUNT(&set);
+#endif
+	long const cores = sysconf(_SC_NPROCESSORS_ONLN);
+	return cores > 0 ? (int) cores : 1;
+}
+
 // Jobs both drawing threads have done.
 static unsigned consumed(struct GpuThread* t) {
 	unsigned a = atomic_load(&t->drawer[0].head);
@@ -1868,7 +1894,8 @@ static bool pictureLines(struct Psx* p) {
 		if (rows[y >> 6] >> (y & 63) & 1) return false;
 		uint8_t free = LINE_FREE;
 		if (!__atomic_compare_exchange_n(&j->owner, &free, LINE_EMULATION, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-			while (__atomic_load_n(&j->owner, __ATOMIC_ACQUIRE) != LINE_DONE) relax();
+			int spins = 0;
+			while (__atomic_load_n(&j->owner, __ATOMIC_ACQUIRE) != LINE_DONE) relaxFor(&spins);
 			continue;
 		}
 		pictureLine(t, j->w);
@@ -2655,9 +2682,10 @@ static void drawLoop(struct GpuThread* t, int id) {
 			const struct GpuJob* j = &t->jobs[i % JOBS];
 			uint32_t done = t->g.hires ? j->after + 1 : i;
 			for (int k = 0; k < t->drawers; k++) {
+				int spins = 0;
 				while (k != id && (int) (atomic_load(&t->drawer[k].progress) - done) < 0) {
 					if (atomic_load(&t->drawer[k].sleeping)) wake(t);
-					relax();
+					relaxFor(&spins);
 				}
 			}
 			runJob(t, id, j);
@@ -2735,7 +2763,7 @@ static void startDrawThread(struct Psx* p) {
 				t->drawers = t->made = 1;
 				// Upscaled, a drawing thread a core but one (PSX_GPU_DRAWERS), else two with PSX_GPU_WORKERS=2
 				// (or with 0, Auto, two, the second sitting out at first)
-				t->autoDrawers = p->gpu.roughTime && p->gpuWorkers == 0 && p->softScale <= 1;
+				t->autoDrawers = p->gpu.roughTime && p->gpuWorkers == 0 && p->softScale <= 1 && usableCores() >= 3;
 				int want = p->gpu.roughTime && (p->gpuWorkers == 2 || t->autoDrawers) ? 2 : 1;
 				if (p->softScale > 1) {
 					long cores = sysconf(_SC_NPROCESSORS_ONLN);
@@ -3375,12 +3403,15 @@ void gpuFrameStarts(struct Psx* p) {
 
 // Auto, every 32 pictures: the other number of drawing threads tried for 32 pictures (one to two only
 // when the emulation waited for the drawing a tenth of its time), kept if the emulation took a
-// twentieth less time a frame with it; tried again after 4, 8, ... up to 64 such stretches.
+// twentieth less time a frame with it; tried again after 4, 8, ... up to 64 such stretches. A try
+// that makes a picture four times as slow ends there.
 static void chooseDrawers(struct Psx* p) {
 	struct GpuThread* t = p->gpuThread;
-	t->busy += nowNs() - t->frameFrom;
-	if (++t->autoFrames < 32) return;
-	int64_t each = t->busy / 32;
+	int64_t const frame = nowNs() - t->frameFrom;
+	t->busy += frame;
+	bool const hopeless = t->trying && t->before > 0 && frame > 4 * t->before + 4000000;
+	if (++t->autoFrames < 32 && !hopeless) return;
+	int64_t each = t->busy / t->autoFrames;
 	bool waits = t->waited * 10 > t->busy;
 	t->autoFrames = 0;
 	if (t->trying) {
@@ -3559,7 +3590,8 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 			pictureLine(t, w);
 			__atomic_store_n(owner, LINE_DONE, __ATOMIC_RELEASE);
 		} else {
-			while (__atomic_load_n(owner, __ATOMIC_ACQUIRE) != LINE_DONE) relax();
+			int spins = 0;
+			while (__atomic_load_n(owner, __ATOMIC_ACQUIRE) != LINE_DONE) relaxFor(&spins);
 		}
 		break;
 	}
