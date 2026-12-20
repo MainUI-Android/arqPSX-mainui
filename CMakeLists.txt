@@ -18,6 +18,9 @@ if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/CMakeLists.txt)
 endif()
 # (lrshot, which runs any libretro core headless, beside psxrun)
 set(ARQULATORS_TOOLS ON)
+# zlib built in (deps/zlib, static) rather than the system's libz.so.1, so the core and the app load
+# on a system that hasn't one
+set(ARQULATORS_STATIC_ZLIB ON CACHE BOOL "" FORCE)
 add_subdirectory(arqulators)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")

@@ -1195,16 +1195,10 @@ static void giveMemoryMap(void) {
 	environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
 }
 
-// Compiled GPU programs (GL program binaries, Vulkan pipelines) kept in system/arqPSX/cache.
+// Compiled GPU programs (GL program binaries, Vulkan pipelines): in the arq app's cache folder, under other
+// frontends system/arqPSX/cache.
 static void shaderCache(void) {
-	const char* system = NULL;
-	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) || !system) return;
-	char dir[4096];
-	snprintf(dir, sizeof dir, "%s/arqPSX", system);
-	mkdir(dir, 0755);
-	snprintf(dir, sizeof dir, "%s/arqPSX/cache", system);
-	mkdir(dir, 0755);
-	glesCacheDir(dir);
+	glesCacheDir(arqCacheDirectory(environ_cb, "arqPSX"));
 }
 
 // The pad's buttons and sticks by their PlayStation names, as readPad and readSticks take them, for every
