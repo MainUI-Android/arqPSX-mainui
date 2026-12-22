@@ -160,7 +160,7 @@ target_link_libraries(openbios-card-test PRIVATE arq_psx)
 set_target_properties(openbios-card-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
 enable_testing()
-foreach(card_case card-patch-boundary patch-diagnostics format failure transfer checksum rename load allocation chain recovery remapping load-removal api kernel load-change browser browser-icons audio devices change callback repair metadata metadata-ambiguous)
+foreach(card_case card-patch-boundary patch-diagnostics exceptions exe-stack format failure transfer checksum rename load allocation chain recovery remapping load-removal api kernel load-change browser browser-icons audio devices change callback repair metadata metadata-ambiguous)
 	add_test(NAME openbios-card-${card_case} COMMAND openbios-card-test ${card_case})
 endforeach()
 

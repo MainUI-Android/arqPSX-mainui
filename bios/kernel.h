@@ -292,6 +292,9 @@ void installVectors(void);
 int systemError(int, int) __attribute__((noreturn));
 int setTimerAutoAck(uint32_t timer, int value);
 
+/* exception.c */
+void unhandledException(uint32_t class, uint32_t spec);
+
 /* file.c */
 int fileOpen(const char* path, int mode);
 int fileSeek(int fd, int offset, int whence);

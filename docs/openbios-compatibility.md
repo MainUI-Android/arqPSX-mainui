@@ -194,6 +194,30 @@ to a memory-card selection prompt, and one runs its attract sequence.
 The same inputs and disposable-card setup are used as the failing/reference
 runs. These are bounded regression checks, not complete save/playthrough claims.
 
+## Homebrew fix: a program's own exception routine, and program files with no stack
+
+[ps1-tests](https://github.com/JaCzekanski/ps1-tests) build 98 showed two gaps
+that only programs without a disc's usual setup reach:
+
+- **Exceptions the kernel doesn't handle** (a break, an unusable coprocessor, an
+  overflow, a bad address): the retail kernel delivers F0000010h/1000h and then
+  calls [A0(40)](https://psx-spx.consoledev.net/kernelbios/), which a program can
+  point at a routine of its own in the A0 table. This BIOS stopped with its own
+  message instead. It now calls the program's routine once for each exception and
+  returns to the thread as the routine leaves it. With none there it says which
+  exception it was and stops, as before. `cpu/cop` goes from 3 of its 17 checks to
+  all of them.
+- **Program files that name no stack** (`psxLoadExe`, in the emulator): they started
+  on the BIOS's own stack, which is in the scratchpad while it boots, out of DMA's
+  reach. They now get 801FFF00h, a disc program's default. As the author ships
+  them, `dma/otc-test` goes from 7 of 13 checks to 13, and `spu/memory-transfer`
+  from 5 of 7 to 7.
+
+The new code is after the rest of the ROM (`bios/exception.c`, `.romlate` in
+`bios.ld`), so nothing else in the kernel or the ROM moves and save states made
+with 1.2.1's image go on with this one. Regression groups: `exceptions` and
+`exe-stack`; both fail without the changes.
+
 ## Known limits and remaining compatibility research
 
 1. **Hardware outside this retail target:** full physical DUART/debug-terminal

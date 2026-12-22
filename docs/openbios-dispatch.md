@@ -68,7 +68,7 @@ Generated from the actual runtime A0/B0/C0 tables after their file/console alias
 | A0(3D) | `ttyGets` | `ttyGets` | implemented |
 | A0(3E) | `ttyPuts` | `ttyPuts` | implemented |
 | A0(3F) | `printf` | `printf` | implemented |
-| A0(40) | `U` | `biosUnresolved` | fatal/unsupported FPU behavior |
+| A0(40) | `U` | `biosUnresolved` | fatal; a program's own routine here gets the exceptions the kernel doesn't handle |
 | A0(41) | `loadExeHeader` | `loadExeHeader` | implemented |
 | A0(42) | `loadExe` | `loadExe` | implemented |
 | A0(43) | `exec` | `exec` | implemented |

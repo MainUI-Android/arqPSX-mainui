@@ -281,7 +281,8 @@ static uint32_t cop0BadVaddr(void) {
 	return v;
 }
 
-// Syscalls: 1 enters a critical section, 2 leaves it, 3 changes thread; others are an event.
+// Syscalls: 1 enters a critical section, 2 leaves it, 3 changes thread; others are an event. So is any
+// other exception but an interrupt, which stops the program unless it has a routine of its own for them.
 static int syscallVerifier(void) {
 	struct Thread* t = globals.processes[0].thread;
 	uint32_t code = t->regs.cause & 0x3c;
@@ -299,11 +300,11 @@ static int syscallVerifier(void) {
 			globals.processes[0].thread = (struct Thread*) t->regs.r[5];
 			t->regs.r[2] = 1;
 			break;
-		default: deliverEvent(0xf0000010, 0x4000); break;
+		default: unhandledException(0xf0000010, 0x4000); break;
 		}
 		returnFromException();
 	}
-	deliverEvent(0xf0000010, 0x1000);
+	unhandledException(0xf0000010, 0x1000);
 	printf("arqPSX BIOS: exception %x at %x (address %x, ra %x)\n", code >> 2, t->regs.returnPC, cop0BadVaddr(), t->regs.r[31]);
 	systemError(0x30, (int) code);
 }

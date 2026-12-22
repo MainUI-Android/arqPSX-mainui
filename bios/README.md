@@ -26,6 +26,9 @@ BIOS dump is an input to this build or to the automated card tests.
 This uses the `arq_psx-mips` Docker image, builds a 512 KiB ROM, and regenerates
 `src/bios-image.c`. `bios.ld` limits kernel RAM to addresses below `0xdf80`;
 cold device/browser/library services use ROM code to preserve that limit.
+A save state holds the kernel in RAM, so one made with an older image goes on with a
+newer one only while no address in RAM or ROM moves: small additions go in
+`.romlate`, after the rest.
 Kernel control blocks use the separate fixed E000–FFFF arena. Both generated files must accompany BIOS source changes.
 
 ## Memory-card regression tests

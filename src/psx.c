@@ -219,9 +219,10 @@ bool psxLoadExe(struct Psx* p, const uint8_t* data, size_t size) {
 	p->cpu.pc = pc;
 	p->cpu.next = pc + 4;
 	p->cpu.r[28] = gp;
-	if (sp) {
-		p->cpu.r[29] = p->cpu.r[30] = sp + spSize;
-	}
+	// One that names no stack gets the one a disc's program gets when its SYSTEM.CNF names none
+	// (0x801FFF00). The BIOS's own at this point isn't for it: the open BIOS's is in the scratchpad,
+	// which DMA can't reach.
+	p->cpu.r[29] = p->cpu.r[30] = sp ? sp + spSize : 0x801FFF00;
 	p->exe = NULL;
 	return true;
 }

@@ -4,7 +4,7 @@ CC = mipsel-linux-gnu-gcc
 OBJCOPY = mipsel-linux-gnu-objcopy
 CFLAGS = -march=r3000 -mtune=r3000 -msoft-float -mno-abicalls -fno-pic -G0 -mno-gpopt -mlong-calls -Os -std=gnu11 -ffreestanding -fno-pie \
 	-fno-builtin -fno-stack-protector -fno-strict-aliasing -fno-delete-null-pointer-checks -Wall -Wextra -Wno-unused-parameter
-SOURCES = start.S kernel.c libc.c xprintf.c compatibility.c file.c cdasync.c cdrom.c sio.c card.c exec.c gpu.c shell.c boot.c intro.c patches.c kanji.c font.S
+SOURCES = start.S kernel.c libc.c xprintf.c compatibility.c file.c cdasync.c cdrom.c sio.c card.c exec.c gpu.c shell.c boot.c intro.c patches.c kanji.c font.S exception.c
 OBJECTS = $(patsubst %,out/%.o,$(SOURCES))
 
 # Compiler flags and RAM/ROM section placement are part of every object.
@@ -49,3 +49,9 @@ out/xprintf.c.o out/shell.c.o out/compatibility.c.o out/cdasync.c.o out/cdrom.c.
 	$(OBJCOPY) --rename-section .text=.romtext.services --rename-section .rodata=.romdata.services --rename-section .rodata.str1.4=.romdata.services.str $@.tmp $@
 
 out/shell.c.o: shell-font.h
+
+# At the ROM's end (bios.ld)
+out/exception.c.o: exception.c kernel.h
+	@mkdir -p out
+	$(CC) $(CFLAGS) -c $< -o $@.tmp
+	$(OBJCOPY) --rename-section .text=.romlate $@.tmp $@

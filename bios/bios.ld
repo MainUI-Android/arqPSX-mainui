@@ -17,7 +17,10 @@ SECTIONS {
 	.reset 0xbfc00000 : { KEEP(*(.reset)) }
 	.romheader 0xbfc00100 : { KEEP(*(.romheader)) }
 	.bootvector 0xbfc00180 : { KEEP(*(.bootvector)) }
-	.romtext 0xbfc00200 : { KEEP(*(.romtext)) *(.romtext.*) *(.romdata .romdata.*) . = ALIGN(16); }
+	/* (.romlate, after the rest: code added since 1.2.1. A save state holds the kernel in RAM, which calls
+	   the ROM's code, which calls it back, so a state made with an older image goes on with a newer one
+	   only while neither has moved.) */
+	.romtext 0xbfc00200 : { KEEP(*(.romtext)) *(.romtext.*) *(.romdata .romdata.*) . = ALIGN(16); *(.romlate) . = ALIGN(16); }
 	.ram : AT(ADDR(.romtext) + SIZEOF(.romtext)) {
 		__ram_start = .;
 		KEEP(*(.vectors))
