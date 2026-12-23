@@ -997,6 +997,13 @@ static int knownAddress(struct Compile* k, uint32_t instr, int width) {
 	return 0;
 }
 
+// An address known when compiled that is misaligned for the access: the fast map would let the host
+// read or write it as it is, so it takes the checked way, which raises the address error.
+static bool knownMisaligned(struct Compile* k, uint32_t instr, int width) {
+	int rs = instr >> 21 & 31;
+	return width > 1 && (k->known >> rs & 1) && ((k->value[rs] + (uint32_t) (int32_t) (int16_t) instr) & (width - 1));
+}
+
 static void emitLoad(struct Compile* k, uint32_t instr, int pending) {
 	int op = instr >> 26;
 	int width = op == 0x23 ? 4 : (op == 0x21 || op == 0x25) ? 2 : 1;
@@ -1005,7 +1012,7 @@ static void emitLoad(struct Compile* k, uint32_t instr, int pending) {
 		loadPass(k, instr, pending, known - 1);
 		return;
 	}
-	if (k->fast && k->j->fast) {
+	if (k->fast && k->j->fast && !knownMisaligned(k, instr, width)) {
 		fastAddress(k, instr, pending);
 		k->faults[k->faultCount++] = k->e.p;
 		k->batchLoad = true;
@@ -1099,7 +1106,7 @@ static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
 	int width = op == 0x2B ? 4 : op == 0x29 ? 2 : 1;
 	int known = knownAddress(k, instr, width);
-	if (!known && k->fast && k->j->fast) {
+	if (!known && k->fast && k->j->fast && !knownMisaligned(k, instr, width)) {
 		// (through the fast map; the load in flight commits after the store, which may fault first)
 		fastAddress(k, instr, pending);
 		if (k->codePages) {
