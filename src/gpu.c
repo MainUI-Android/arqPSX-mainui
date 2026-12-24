@@ -901,6 +901,37 @@ static void commandPolygon(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 
 // Sprites
 
+// The Fast mode's 8 texels of a sprite's row from u on, when they're side by side in VRAM (no flip, no
+// wrap and the texture window keeping them in order): read at once as texel() reads them one by one.
+ALWAYS bool spriteRow(struct Gpu* g, int texMode, uint8_t u, int uInc, uint8_t v, V16* out) {
+#if defined(__aarch64__)
+	if (!g->roughTime || uInc != 1 || u > 248 || ((u & g->window.xAnd) + 7) != ((u + 7) & g->window.xAnd)) return false;
+	uint32_t uExt = (u & g->window.xAnd) + g->window.xAdd;
+	uint32_t fx = (uExt >> (2 - texMode)) & 1023, fy = ((v & g->window.yAnd) + g->window.yAdd) & 511;
+	if (fx > 1016) return false;
+	const uint8_t* row = (const uint8_t*) &g->vram[fy * 1024 + fx];
+	if (texMode == 2) {
+		memcpy(out, row, 16);
+	} else if (texMode == 1) {
+		uint16_t t[8];
+		for (int k = 0; k < 8; k++) t[k] = g->clut[row[(uExt & 1) + k]];
+		memcpy(out, t, 16);
+	} else {
+		uint8x8_t bytes = vld1_u8(row);
+		uint8x8x2_t nibbles = vzip_u8(vand_u8(bytes, vdup_n_u8(15)), vshr_n_u8(bytes, 4));
+		static const uint8_t lanes[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+		uint8x8_t pick = vadd_u8(vld1_u8(lanes), vdup_n_u8((uint8_t) (uExt & 3)));
+		uint8x8_t index = vshl_n_u8(vqtbl1_u8(vcombine_u8(nibbles.val[0], nibbles.val[1]), pick), 1);
+		uint8x8x2_t pair = vzip_u8(index, vadd_u8(index, vdup_n_u8(1)));
+		*out = (V16) vqtbl2q_u8(vld1q_u8_x2((const uint8_t*) g->clut), vcombine_u8(pair.val[0], pair.val[1]));
+	}
+	return true;
+#else
+	(void) g; (void) texMode; (void) u; (void) uInc; (void) v; (void) out;
+	return false;
+#endif
+}
+
 ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t w, int32_t h, uint8_t u0, uint8_t v0, uint32_t color,
                        bool flipX, bool flipY, bool textured, int blend, bool texMult, int texMode, bool maskEval) {
 	int32_t r = color & 0xFF, gr = (color >> 8) & 0xFF, b = (color >> 16) & 0xFF;
@@ -944,10 +975,10 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 				for (; x + 8 <= xb; x += 8, dest += 8) {
 					V16 fore = (V16) {} + fill, active = ~(V16) {};
 					if (textured) {
-						for (int k = 0; k < 8; k++) {
-							fore[k] = texel(g, true, texMode, ur, v);
-							ur += uInc;
+						if (!spriteRow(g, texMode, ur, uInc, v, &fore)) {
+							for (int k = 0; k < 8; k++) fore[k] = texel(g, true, texMode, (uint8_t) (ur + k * uInc), v);
 						}
+						ur += 8 * uInc;
 						active = (V16) (fore != 0);
 						if (texMult) fore = modulate(fore, c0, c1, c2, (S16) {});
 					}
@@ -2425,22 +2456,70 @@ static void hiresBlock(struct Gpu* g, uint32_t x, uint32_t y, uint16_t value) {
 	}
 }
 
+// One pixel of a VRAM write; false when it was the transfer's last.
+static inline bool vramPut(struct Gpu* g, uint16_t v, bool write) {
+	uint16_t* d = &VRAM(g, g->rwCurX, g->rwCurY);
+	if (write && g->hires) hiresBlock(g, g->rwCurX & 1023, g->rwCurY & 511, v);
+	if (write && g->drawPixels && hiresMine(g, (int32_t) g->rwCurY) && !(*d & g->maskEval)) *d = v | g->maskSet;
+	g->rwCurX++;
+	if (g->rwCurX == g->rwX + g->rwW) {
+		g->rwCurX = g->rwX;
+		g->rwCurY++;
+		if (g->rwCurY == g->rwY + g->rwH) {
+			g->inCommand = CMD_NONE;
+			return false;
+		}
+	}
+	return true;
+}
+
 static void vramWrite(struct Gpu* g, uint32_t data, bool write) {
-	for (int i = 0; i < 2; i++) {
-		uint16_t* d = &VRAM(g, g->rwCurX, g->rwCurY);
-		if (write && g->hires) hiresBlock(g, g->rwCurX & 1023, g->rwCurY & 511, (uint16_t) data);
-		if (write && g->drawPixels && hiresMine(g, (int32_t) g->rwCurY) && !(*d & g->maskEval)) *d = (uint16_t) data | g->maskSet;
-		g->rwCurX++;
-		if (g->rwCurX == g->rwX + g->rwW) {
-			g->rwCurX = g->rwX;
-			g->rwCurY++;
-			if (g->rwCurY == g->rwY + g->rwH) {
-				g->inCommand = CMD_NONE;
-				break;
+	if (vramPut(g, (uint16_t) data, write)) vramPut(g, (uint16_t) (data >> 16), write);
+}
+
+// n words of a VRAM write, as vramWrite does each: a row's pixels at a time up to the transfer's last
+// row, whose end (with whatever follows it) goes the pixel-at-a-time way.
+static void vramWriteWords(struct Gpu* g, const uint32_t* w, uint32_t n, bool write) {
+#define HALF(k) ((uint16_t) (w[(k) >> 1] >> ((k) & 1) * 16))
+	uint32_t k = 0, total = 2 * n;
+	if (!(write && g->hires) && g->rwW && g->rwH) {
+		while (k < total) {
+			uint32_t rowLeft = g->rwX + g->rwW - g->rwCurX, count = total - k;
+			if (count >= rowLeft) {
+				if (g->rwCurY + 1 == g->rwY + g->rwH) break;
+				count = rowLeft;
+			}
+			if (write && g->drawPixels && hiresMine(g, (int32_t) g->rwCurY)) {
+				uint16_t* row = &g->vram[(g->rwCurY & 511) * 1024];
+				uint32_t x = g->rwCurX & 1023;
+				uint16_t const maskEval = g->maskEval, maskSet = g->maskSet;
+				if (!maskEval && x + count <= 1024) {
+					for (uint32_t i = 0; i < count; i++) row[x + i] = HALF(k + i) | maskSet;
+				} else {
+					for (uint32_t i = 0; i < count; i++) {
+						uint16_t* d = &row[(x + i) & 1023];
+						if (!(*d & maskEval)) *d = HALF(k + i) | maskSet;
+					}
+				}
+			}
+			k += count;
+			g->rwCurX += count;
+			if (g->rwCurX == g->rwX + g->rwW) {
+				g->rwCurX = g->rwX;
+				g->rwCurY++;
 			}
 		}
-		data >>= 16;
 	}
+	while (k < total) {
+		bool more = vramPut(g, HALF(k), write);
+		k++;
+		if (!more) {
+			k += k & 1;
+			break;
+		}
+	}
+	for (uint32_t i = k / 2; i < n; i++) vramWrite(g, w[i], write);
+#undef HALF
 }
 
 static void processFifo(struct Psx* p) {
@@ -2974,14 +3053,11 @@ static uint32_t readData(struct Psx* p) {
 // right after it (which hardware would see the same) doesn't.
 void gpuPollSkip(struct Psx* p, int which) {
 	struct Gpu* g = &p->gpu;
-	// (a hash of the registers rules most reads out without comparing them all)
-	uint64_t words[17], hash = 0;
-	memcpy(words, p->cpu.r, sizeof words);
-	for (int i = 0; i < 17; i++) hash = (hash ^ words[i]) * 0x100000001B3ull;
+	// (the address, time and events rule most reads out before the registers are compared)
 	bool loop = false;
 	for (int i = 0; i < 4 && !loop; i++) {
 		const struct Poll* o = &p->poll[which][i];
-		loop = o->hash == hash && o->pc == p->cpu.pc && p->cycles - o->at < 1024 && o->events == p->eventCount &&
+		loop = o->pc == p->cpu.pc && p->cycles - o->at < 1024 && o->events == p->eventCount &&
 		       !memcmp(o->regs, p->cpu.r, sizeof o->regs);
 	}
 	if (loop && p->cycles - p->skipAt < 1024 && p->cpu.pc != p->skipPc) loop = false;
@@ -2997,7 +3073,7 @@ void gpuPollSkip(struct Psx* p, int which) {
 	n->pc = p->cpu.pc;
 	n->events = p->eventCount;
 	n->at = p->cycles;
-	n->hash = hash;
+	n->hash = 0;
 	memcpy(n->regs, p->cpu.r, sizeof n->regs);
 }
 
@@ -3058,10 +3134,10 @@ static void outputPixels565(uint16_t* restrict dest, const uint16_t* restrict sr
 static void linePixels565(uint16_t* dest, const uint16_t* src, int32_t xs, int32_t xe, int32_t dmw, int32_t fbx, bool mode24) {
 	for (int32_t x = 0; x < xs; x++) dest[x] = 0;
 	if (mode24) {
+		// (fbx is the byte the pixel starts at: its three bytes are red, green and blue)
+		const uint8_t* b = (const uint8_t*) src;
 		for (int32_t x = xs; x < xe; x++) {
-			uint32_t s = src[fbx >> 1] | (uint32_t) src[((fbx >> 1) + 1) & 0x7FF] << 16;
-			s >>= (fbx & 1) * 8;
-			dest[x] = (uint16_t) ((s & 0xF8) << 8 | (s >> 5 & 0x7E0) | (s >> 19 & 0x1F));
+			dest[x] = (uint16_t) ((b[fbx] & 0xF8) << 8 | (b[fbx + 1] & 0xFC) << 3 | b[fbx + 2] >> 3);
 			fbx = (fbx + 3) & 0x7FF;
 		}
 	} else if ((fbx >> 1) + (xe - xs) <= 1024) {
@@ -3079,10 +3155,9 @@ static void linePixels565(uint16_t* dest, const uint16_t* src, int32_t xs, int32
 static void linePixels(uint32_t* dest, const uint16_t* src, int32_t xs, int32_t xe, int32_t dmw, int32_t fbx, bool mode24) {
 	for (int32_t x = 0; x < xs; x++) dest[x] = 0;
 	if (mode24) {
+		const uint8_t* b = (const uint8_t*) src;
 		for (int32_t x = xs; x < xe; x++) {
-			uint32_t s = src[fbx >> 1] | (uint32_t) src[((fbx >> 1) + 1) & 0x7FF] << 16;
-			s >>= (fbx & 1) * 8;
-			dest[x] = (s & 0xFF) << 16 | (s & 0xFF00) | (s >> 16 & 0xFF);
+			dest[x] = (uint32_t) b[fbx] << 16 | (uint32_t) b[fbx + 1] << 8 | b[fbx + 2];
 			fbx = (fbx + 3) & 0x7FF;
 		}
 	} else if ((fbx >> 1) + (xe - xs) <= 1024) {
@@ -3576,7 +3651,7 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 	case JOB_POLYLINE: commandLine(g, w, j->cc); break;
 	case JOB_POLYLINE_END: g->inCommand = CMD_NONE; break;
 	case JOB_VRAM_WRITE:
-		for (int i = 0; i < j->len; i++) vramWrite(g, w[i], id == 0 || g->hires);
+		vramWriteWords(g, w, j->len, id == 0 || g->hires);
 		break;
 	case JOB_LINE: {
 		// (upscaled with more drawing threads, each makes the lines of its rows)

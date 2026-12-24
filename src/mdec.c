@@ -63,6 +63,9 @@
 
 
 #include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include "psx.h"
 
 #define INLINE inline
@@ -224,6 +227,73 @@ static INLINE void IDCT_1D_Multi8(int16_t *in_coeff, int8_t *out_coeff)
  }
 }
 
+#if defined(__aarch64__)
+// On 64-bit ARM a row's 8 sums at once: the matrix kept as columns (IDCTCols[u] lane x is
+// IDCTMatrix[x * 8 + u]), made again whenever IDCTMatrix differs from the copy it came from. The
+// same integer arithmetic as IDCT_1D_Multi16 and IDCT_1D_Multi8 (wrapping 32-bit sums, the 16-bit
+// truncation between the passes, the 9-bit clamp), so the same results.
+static int16x8_t IDCTCols[8];
+static int16_t IDCTColsFrom[64];
+static bool IDCTColsMade;
+
+#define IDCT_SUM(row, lo, hi) \
+ lo = vmull_laneq_s16(vget_low_s16(IDCTCols[0]), row, 0); hi = vmull_high_laneq_s16(IDCTCols[0], row, 0); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[1]), row, 1); hi = vmlal_high_laneq_s16(hi, IDCTCols[1], row, 1); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[2]), row, 2); hi = vmlal_high_laneq_s16(hi, IDCTCols[2], row, 2); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[3]), row, 3); hi = vmlal_high_laneq_s16(hi, IDCTCols[3], row, 3); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[4]), row, 4); hi = vmlal_high_laneq_s16(hi, IDCTCols[4], row, 4); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[5]), row, 5); hi = vmlal_high_laneq_s16(hi, IDCTCols[5], row, 5); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[6]), row, 6); hi = vmlal_high_laneq_s16(hi, IDCTCols[6], row, 6); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[7]), row, 7); hi = vmlal_high_laneq_s16(hi, IDCTCols[7], row, 7); \
+ lo = vaddq_s32(lo, vdupq_n_s32(0x4000)); hi = vaddq_s32(hi, vdupq_n_s32(0x4000));
+
+static NO_INLINE void IDCT(int16_t *in_coeff, int8_t *out_coeff)
+{
+ int16_t tmpbuf[64];
+
+ if(!IDCTColsMade || memcmp(IDCTColsFrom, IDCTMatrix, sizeof IDCTColsFrom))
+ {
+  int16_t cols[64];
+  memcpy(IDCTColsFrom, IDCTMatrix, sizeof IDCTColsFrom);
+  for(unsigned u = 0; u < 8; u++)
+   for(unsigned x = 0; x < 8; x++)
+    cols[(u * 8) + x] = IDCTMatrix[(x * 8) + u];
+  for(unsigned u = 0; u < 8; u++)
+   IDCTCols[u] = vld1q_s16(&cols[u * 8]);
+  IDCTColsMade = true;
+ }
+
+ // (the first pass's rows go out as the second pass's columns)
+ for(unsigned col = 0; col < 8; col++)
+ {
+  int16x8_t row = vld1q_s16(&in_coeff[col * 8]);
+  int16_t r[8];
+  if(!vmaxvq_u16(vreinterpretq_u16_s16(row)))
+   memset(r, 0, sizeof r);
+  else
+  {
+   int32x4_t lo, hi;
+   IDCT_SUM(row, lo, hi)
+   vst1q_s16(r, vcombine_s16(vmovn_s32(vshrq_n_s32(lo, 15)), vmovn_s32(vshrq_n_s32(hi, 15))));
+  }
+  for(unsigned x = 0; x < 8; x++)
+   tmpbuf[(x * 8) + col] = r[x];
+ }
+
+ for(unsigned col = 0; col < 8; col++)
+ {
+  int16x8_t row = vld1q_s16(&tmpbuf[col * 8]);
+  int32x4_t lo, hi;
+  IDCT_SUM(row, lo, hi)
+  // (>> 15, the low 9 bits sign-extended, clamped to -128 to 127)
+  lo = vshrq_n_s32(vshlq_n_s32(vshrq_n_s32(lo, 15), 23), 23);
+  hi = vshrq_n_s32(vshlq_n_s32(vshrq_n_s32(hi, 15), 23), 23);
+  int16x8_t v = vcombine_s16(vmovn_s32(lo), vmovn_s32(hi));
+  vst1_s8(&out_coeff[col * 8], vqmovn_s16(v));
+ }
+}
+#undef IDCT_SUM
+#else
 static NO_INLINE void IDCT(int16_t *in_coeff, int8_t *out_coeff)
 {
  int16_t tmpbuf[64];
@@ -231,6 +301,7 @@ static NO_INLINE void IDCT(int16_t *in_coeff, int8_t *out_coeff)
  IDCT_1D_Multi16(in_coeff, tmpbuf);
  IDCT_1D_Multi8(tmpbuf, out_coeff);
 }
+#endif
 //
 //
 ///////////////////////
@@ -272,6 +343,37 @@ static INLINE void YCbCr_to_RGBx8(const int8_t* y, const int8_t* cb, const int8_
  Mask9ClampS8x8(g, vy + ((((-88 * vcb) &~ 0x1F) + ((-183 * vcr) &~ 0x07) + 0x80) >> 8));
  Mask9ClampS8x8(b, vy + (((454 * vcb) + 0x80) >> 8));
 }
+
+#if defined(__aarch64__)
+// YCbCr_to_RGBx8 with NEON: a row's 8 colours as bytes (before their ^ 0x80), the same arithmetic.
+static INLINE void YCbCr_to_RGB_NEON(const int8_t* y, const int8_t* cb, const int8_t* cr, int8x8_t* r, int8x8_t* g, int8x8_t* b)
+{
+ int16x8_t vy = vmovl_s8(vld1_s8(y));
+ int32_t cb32, cr32;
+ memcpy(&cb32, cb, 4);
+ memcpy(&cr32, cr, 4);
+ int8x8_t cb4 = vreinterpret_s8_s32(vdup_n_s32(cb32)), cr4 = vreinterpret_s8_s32(vdup_n_s32(cr32));
+ int16x8_t vcb = vmovl_s8(vzip1_s8(cb4, cb4)), vcr = vmovl_s8(vzip1_s8(cr4, cr4));
+ int32x4_t ylo = vmovl_s16(vget_low_s16(vy)), yhi = vmovl_high_s16(vy);
+ int32x4_t round = vdupq_n_s32(0x80);
+#define CLAMP9(v) vshrq_n_s32(vshlq_n_s32((v), 23), 23)
+#define TERM(lo, hi, expr_lo, expr_hi) int32x4_t lo = (expr_lo), hi = (expr_hi);
+ TERM(rl, rh, vmlal_n_s16(round, vget_low_s16(vcr), 359), vmlal_high_n_s16(round, vcr, 359))
+ TERM(bl, bh, vmlal_n_s16(round, vget_low_s16(vcb), 454), vmlal_high_n_s16(round, vcb, 454))
+ int32x4_t gbl = vandq_s32(vmull_n_s16(vget_low_s16(vcb), -88), vdupq_n_s32(~0x1F)), gbh = vandq_s32(vmull_high_n_s16(vcb, -88), vdupq_n_s32(~0x1F));
+ int32x4_t grl = vandq_s32(vmull_n_s16(vget_low_s16(vcr), -183), vdupq_n_s32(~0x07)), grh = vandq_s32(vmull_high_n_s16(vcr, -183), vdupq_n_s32(~0x07));
+ int32x4_t gl = vaddq_s32(vaddq_s32(gbl, grl), round), gh = vaddq_s32(vaddq_s32(gbh, grh), round);
+ rl = CLAMP9(vaddq_s32(ylo, vshrq_n_s32(rl, 8))); rh = CLAMP9(vaddq_s32(yhi, vshrq_n_s32(rh, 8)));
+ gl = CLAMP9(vaddq_s32(ylo, vshrq_n_s32(gl, 8))); gh = CLAMP9(vaddq_s32(yhi, vshrq_n_s32(gh, 8)));
+ bl = CLAMP9(vaddq_s32(ylo, vshrq_n_s32(bl, 8))); bh = CLAMP9(vaddq_s32(yhi, vshrq_n_s32(bh, 8)));
+ // (within -256 to 255 now: narrowed to 16 bits exactly, then clamped to -128 to 127)
+ *r = vqmovn_s16(vcombine_s16(vmovn_s32(rl), vmovn_s32(rh)));
+ *g = vqmovn_s16(vcombine_s16(vmovn_s32(gl), vmovn_s32(gh)));
+ *b = vqmovn_s16(vcombine_s16(vmovn_s32(bl), vmovn_s32(bh)));
+#undef TERM
+#undef CLAMP9
+}
+#endif
 
 static INLINE uint16_t RGB_to_RGB555(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -348,6 +450,14 @@ static void EncodeImage(const unsigned ybn)
     const int8_t* cb = &block_cb[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
     const int8_t* cr = &block_cr[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
     
+#if defined(__aarch64__)
+    int8x8_t r, g, b;
+    YCbCr_to_RGB_NEON(by, cb, cr, &r, &g, &b);
+    uint8x8_t flip = vdup_n_u8(0x80 ^ rgb_xor);
+    uint8x8x3_t rgb = { { veor_u8(vreinterpret_u8_s8(r), flip), veor_u8(vreinterpret_u8_s8(g), flip), veor_u8(vreinterpret_u8_s8(b), flip) } };
+    vst3_u8(pix_out, rgb);
+    pix_out += 24;
+#else
     I32x8 r, g, b;
 
     YCbCr_to_RGBx8(by, cb, cr, &r, &g, &b);
@@ -359,6 +469,7 @@ static void EncodeImage(const unsigned ybn)
      pix_out[2] = (b[x] ^ 0x80) ^ rgb_xor;
      pix_out += 3;
     }
+#endif
    }
    PixelBufferCount32 = 48;
   }
@@ -375,6 +486,18 @@ static void EncodeImage(const unsigned ybn)
     const int8_t* cb = &block_cb[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
     const int8_t* cr = &block_cr[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
 
+#if defined(__aarch64__)
+    int8x8_t r, g, b;
+    YCbCr_to_RGB_NEON(by, cb, cr, &r, &g, &b);
+    uint8x8_t flip = vdup_n_u8(0x80);
+    uint16x8_t top = vdupq_n_u16(0x1F), four = vdupq_n_u16(4);
+    uint16x8_t r5 = vminq_u16(vshrq_n_u16(vaddw_u8(four, veor_u8(vreinterpret_u8_s8(r), flip)), 3), top);
+    uint16x8_t g5 = vminq_u16(vshrq_n_u16(vaddw_u8(four, veor_u8(vreinterpret_u8_s8(g), flip)), 3), top);
+    uint16x8_t b5 = vminq_u16(vshrq_n_u16(vaddw_u8(four, veor_u8(vreinterpret_u8_s8(b), flip)), 3), top);
+    uint16x8_t c = vorrq_u16(vorrq_u16(r5, vshlq_n_u16(g5, 5)), vshlq_n_u16(b5, 10));
+    vst1q_u16(pix_out, veorq_u16(c, vdupq_n_u16(pixel_xor)));
+    pix_out += 8;
+#else
     I32x8 r, g, b;
 
     YCbCr_to_RGBx8(by, cb, cr, &r, &g, &b);
@@ -389,6 +512,7 @@ static void EncodeImage(const unsigned ybn)
      *pix_out = pixel_xor ^ (uint16_t)c[x];
      pix_out++;
     }
+#endif
    }
    PixelBufferCount32 = 32;
   }
@@ -848,8 +972,22 @@ void mdecDmaWriteOnly(struct Psx* p, uint32_t value) {
  fifoWrite(&InFIFO, value);
 }
 
-uint32_t mdecDmaReadOnly(struct Psx* p, uint32_t* offset) {
- return DMAReadWord(offset, false);
+// The words mdecCanWrite would let in one after another now (the MDEC not running between them).
+uint32_t mdecWriteRoom(struct Psx* p) {
+ if(!((Control & (1U << 30)) && InCommand && InCounter != 0xFFFF))
+  return 0;
+ uint32_t limit = (uint32_t)InCounter + 1 < 0x20 ? (uint32_t)InCounter + 1 : 0x20;
+ return InFIFO.count < limit ? limit - InFIFO.count : 0;
+}
+
+// The words mdecCanRead would let out one after another now, and n of them read without the MDEC running.
+uint32_t mdecReadRoom(struct Psx* p) {
+ return (Control & (1U << 29)) ? OutFIFO.count : 0;
+}
+
+void mdecDmaReadMany(struct Psx* p, uint32_t* words, uint32_t* offsets, uint32_t n) {
+ for(uint32_t i = 0; i < n; i++)
+  words[i] = DMAReadWord(&offsets[i], false);
 }
 
 void mdecKick(struct Psx* p) {

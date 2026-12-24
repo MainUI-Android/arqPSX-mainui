@@ -224,16 +224,36 @@ static void mdecPump(struct Psx* p) {
 		for (int channel = MDEC_OUT; channel >= MDEC_IN; channel--) {
 			uint32_t moved = 0;
 			int step = d->chcr[channel] & 2 ? -4 : 4;
-			// (the Fast mode runs the MDEC once the words it can take or give have moved)
-			while (d->remaining[channel]) {
+			// (the Fast mode moves the words the MDEC can take or give in one go, then runs it)
+			if (fast && channel == MDEC_IN) {
+				uint32_t n = mdecWriteRoom(p);
+				if (n > d->remaining[channel]) n = d->remaining[channel];
+				for (uint32_t i = 0; i < n; i++) {
+					mdecDmaWriteOnly(p, ramRead(p, d->cursor[channel]));
+					d->cursor[channel] += step;
+				}
+				d->remaining[channel] -= n;
+				moved = n;
+			} else if (fast) {
+				uint32_t n = mdecReadRoom(p), words[32], offsets[32];
+				if (n > d->remaining[channel]) n = d->remaining[channel];
+				if (n > 32) n = 32;
+				mdecDmaReadMany(p, words, offsets, n);
+				for (uint32_t i = 0; i < n; i++) {
+					ramWrite(p, d->cursor[channel] + (offsets[i] << 2), words[i]);
+					d->cursor[channel] += step;
+				}
+				d->remaining[channel] -= n;
+				moved = n;
+			}
+			while (!fast && d->remaining[channel]) {
 				if (channel == MDEC_IN) {
 					if (!mdecCanWrite(p)) break;
-					if (fast) mdecDmaWriteOnly(p, ramRead(p, d->cursor[channel]));
-					else mdecDmaWrite(p, ramRead(p, d->cursor[channel]));
+					mdecDmaWrite(p, ramRead(p, d->cursor[channel]));
 				} else {
 					if (!mdecCanRead(p)) break;
 					uint32_t offset;
-					uint32_t v = fast ? mdecDmaReadOnly(p, &offset) : mdecDmaRead(p, &offset);
+					uint32_t v = mdecDmaRead(p, &offset);
 					ramWrite(p, d->cursor[channel] + (offset << 2), v);
 				}
 				d->cursor[channel] += step;
